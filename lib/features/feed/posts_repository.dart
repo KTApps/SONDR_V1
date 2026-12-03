@@ -402,22 +402,10 @@ class PostsRepository {
     await batch.commit();
   }
 
-  /// Delete one of the user's own comments — and, if it was a parent, the
-  /// replies under it, in the same batch (the rules let a parent's author
-  /// take those down). The count moves by however many went.
-  Future<void> deleteComment(String postId, String commentId) async {
-    final comments = _posts.doc(postId).collection('comments');
-    final replies = await comments.where('parentId', isEqualTo: commentId).get();
-    final batch = db.batch();
-    batch.delete(comments.doc(commentId));
-    for (final r in replies.docs) {
-      batch.delete(r.reference);
-    }
-    batch.update(_posts.doc(postId), {
-      'commentCount': FieldValue.increment(-(1 + replies.docs.length)),
-    });
-    await batch.commit();
-  }
+  /// Delete one of the user's own comments, and the replies under it. See
+  /// [deleteCommentThread].
+  Future<void> deleteComment(String postId, String commentId) =>
+      deleteCommentThread(db, uid, postId, commentId);
 
   /// Upload a photo to the user's own posts space and return both its download
   /// [url] and its Storage [storagePath], to wrap in a [PostPhoto] for a
@@ -616,6 +604,73 @@ Future<void> deletePostContents(
     }
     await batch.commit();
   }
+}
+
+/// Delete a comment and the replies under it, as [uid]: the comment's
+/// writer, or the post's author.
+///
+/// ONE COMMENT PER WRITE. Someone who is not the post's author may move
+/// its commentCount by one at a time only, so each reply goes in a batch
+/// of its own with its own −1, and the comment goes last with its own.
+/// Last because the rules let a comment's writer take down the replies
+/// under it by reading that comment, so it has to still be there.
+///
+/// Every batch is a document and the −1 that counted it, so an
+/// interruption leaves a count that still matches what is under the post.
+/// Running it again reads what is left and carries on; a reply already
+/// gone is not found again, so nothing is counted off twice. A comment
+/// already gone means the last batch landed: nothing to do.
+///
+/// The replies are looked up the way the rules can prove: the post's
+/// author lists everything under their post; anyone else lists only the
+/// replies that reach them. A reply whose writer narrowed it away from
+/// them is not theirs to see, so it stays, still counted.
+Future<void> deleteCommentThread(
+  FirebaseFirestore db,
+  String uid,
+  String postId,
+  String commentId,
+) async {
+  final postRef = db.collection('posts').doc(postId);
+  final comments = postRef.collection('comments');
+
+  // The reads.
+  final post = await postRef.get();
+  if (!post.exists) return;
+  final fields = post.data() ?? const <String, dynamic>{};
+  final counts = fields.containsKey('commentCount');
+  // Gone already: the last batch landed. To anyone but the post's author
+  // the rules answer a read of a missing comment with a refusal rather
+  // than "not there" (their rule reads the document), so that is the same
+  // answer. Nothing has been written yet, so stopping here is safe.
+  final DocumentSnapshot<Map<String, dynamic>> comment;
+  try {
+    comment = await comments.doc(commentId).get();
+  } on FirebaseException catch (e) {
+    if (e.code == 'permission-denied') return;
+    rethrow;
+  }
+  if (!comment.exists) return;
+  var replies = comments.where('parentId', isEqualTo: commentId);
+  if (fields['authorUid'] != uid) {
+    replies = replies.where('audience', arrayContains: uid);
+  }
+  final found = (await replies.get()).docs;
+
+  // The writes, one comment each.
+  Future<void> take(DocumentReference<Map<String, dynamic>> ref) async {
+    final batch = db.batch();
+    batch.delete(ref);
+    if (counts) {
+      batch.update(postRef, {'commentCount': FieldValue.increment(-1)});
+    }
+    await batch.commit();
+  }
+
+  for (final r in found) {
+    await take(r.reference);
+  }
+  await take(comment.reference);
 }
 
 /// One like on a post: who, and when. The name comes from their public

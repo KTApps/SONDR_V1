@@ -67,15 +67,64 @@ void main() {
 
     test('deleting a comment takes its replies, and the count moves by all of them', () async {
       final post = db.collection('posts').doc('p1');
-      await post.set({'authorUid': 'cass', 'audience': ['me', 'cass'], 'commentCount': 3});
-      await post.collection('comments').doc('top').set({'authorUid': 'me', 'text': 't'});
-      await post.collection('comments').doc('r1').set({'authorUid': 'bea', 'text': 'r', 'parentId': 'top'});
-      await post.collection('comments').doc('r2').set({'authorUid': 'cass', 'text': 'r', 'parentId': 'top'});
-      await post.collection('comments').doc('other').set({'authorUid': 'bea', 'text': 'o'});
+      const aud = ['me', 'cass', 'bea'];
+      await post.set({'authorUid': 'cass', 'audience': aud, 'commentCount': 4});
+      await post.collection('comments').doc('top').set({'authorUid': 'me', 'text': 't', 'audience': aud});
+      await post.collection('comments').doc('r1').set({'authorUid': 'bea', 'text': 'r', 'parentId': 'top', 'audience': aud});
+      await post.collection('comments').doc('r2').set({'authorUid': 'cass', 'text': 'r', 'parentId': 'top', 'audience': aud});
+      await post.collection('comments').doc('other').set({'authorUid': 'bea', 'text': 'o', 'audience': aud});
       await repo().deleteComment('p1', 'top');
       final left = await post.collection('comments').get();
       expect(left.docs.map((d) => d.id), ['other']);
+      expect((await post.get()).data()?['commentCount'], 1);
+    });
+
+    test('a reply narrowed away from me is not mine to find: it stays, and stays counted', () async {
+      final post = db.collection('posts').doc('p1');
+      const aud = ['me', 'cass', 'bea'];
+      await post.set({'authorUid': 'cass', 'audience': aud, 'commentCount': 3});
+      await post.collection('comments').doc('top').set({'authorUid': 'me', 'text': 't', 'audience': aud});
+      await post.collection('comments').doc('r1').set({'authorUid': 'bea', 'text': 'r', 'parentId': 'top', 'audience': aud});
+      await post.collection('comments').doc('hid').set({'authorUid': 'bea', 'text': 'r', 'parentId': 'top', 'audience': ['cass', 'bea']});
+      await repo().deleteComment('p1', 'top');
+      final left = await post.collection('comments').get();
+      expect(left.docs.map((d) => d.id), ['hid']);
+      expect((await post.get()).data()?['commentCount'], 1);
+    });
+
+    test('the post\'s author finds every reply, narrowed or not', () async {
+      final post = db.collection('posts').doc('p1');
+      await post.set({'authorUid': 'me', 'audience': ['me', 'bea'], 'commentCount': 3});
+      await post.collection('comments').doc('top').set({'authorUid': 'bea', 'text': 't', 'audience': ['me', 'bea']});
+      await post.collection('comments').doc('r1').set({'authorUid': 'bea', 'text': 'r', 'parentId': 'top', 'audience': ['me', 'bea']});
+      await post.collection('comments').doc('hid').set({'authorUid': 'bea', 'text': 'r', 'parentId': 'top', 'audience': ['bea']});
+      await repo().deleteComment('p1', 'top');
+      expect((await post.collection('comments').get()).docs, isEmpty);
       expect((await post.get()).data()?['commentCount'], 0);
+    });
+
+    test('run again after an interruption, it finishes and counts nothing twice', () async {
+      final post = db.collection('posts').doc('p1');
+      const aud = ['me', 'cass'];
+      // One of three replies already went, with its −1: 1 comment + 2 replies left.
+      await post.set({'authorUid': 'cass', 'audience': aud, 'commentCount': 3});
+      await post.collection('comments').doc('top').set({'authorUid': 'me', 'text': 't', 'audience': aud});
+      await post.collection('comments').doc('r2').set({'authorUid': 'cass', 'text': 'r', 'parentId': 'top', 'audience': aud});
+      await post.collection('comments').doc('r3').set({'authorUid': 'cass', 'text': 'r', 'parentId': 'top', 'audience': aud});
+      await repo().deleteComment('p1', 'top');
+      expect((await post.collection('comments').get()).docs, isEmpty);
+      expect((await post.get()).data()?['commentCount'], 0);
+      // And once more over a finished thread: nothing moves.
+      await repo().deleteComment('p1', 'top');
+      expect((await post.get()).data()?['commentCount'], 0);
+    });
+
+    test('a post from before counters gets no counter written', () async {
+      final post = db.collection('posts').doc('p1');
+      await post.set({'authorUid': 'cass', 'audience': ['me', 'cass']});
+      await post.collection('comments').doc('top').set({'authorUid': 'me', 'text': 't', 'audience': ['me', 'cass']});
+      await repo().deleteComment('p1', 'top');
+      expect((await post.get()).data()!.containsKey('commentCount'), isFalse);
     });
 
     test('a milestone tells every friend it reaches, not me', () async {

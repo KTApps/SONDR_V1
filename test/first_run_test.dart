@@ -67,19 +67,19 @@ void main() {
       expect(d.view, isNull);
     });
 
-    test('an existing user on their first 112 (no flags, an account already there): What\'s new, not onboarding', () {
+    test('an existing user on their first 114 (no flags, an account already there): What\'s new, not onboarding', () {
       final d = decideFirstRun(
         onboardingSeen: null,
         lastSeenBuild: null,
-        currentBuild: 112,
+        currentBuild: 114,
         accountBeforeLaunch: true,
         notes: kWhatsNewNotes,
       );
       expect(d.view?.kind, FirstRunKind.whatsNew);
       expect(d.view?.title, "What's new");
-      expect(d.view?.lines, kWhatsNewNotes[112]);
+      expect(d.view?.lines, kWhatsNewNotes[114]);
       expect(d.onboardingSeen, isTrue);
-      expect(d.lastSeenBuild, 112);
+      expect(d.lastSeenBuild, 114);
     });
 
     test('once per build: the same build again shows nothing', () {
@@ -118,40 +118,29 @@ void main() {
       expect(whatsNewLines(lastSeen: 111, current: 111, notes: notes), isEmpty);
     });
 
-    test('the notes for 112, and none for 111', () {
-      expect(kWhatsNewNotes[112], [
+    test('the notes for 114, and none for 112 or 113', () {
+      expect(kWhatsNewNotes[114], [
         "Tap Tasks above the dial to pick what you're working on.",
         "A friend's day is one card now: swipe through it.",
         'See how many friends are in a session too. Turn yours off in More.',
-        'Tap a day on your calendar for a simpler view of it.',
+        'On your calendar, tap a day for a simpler view, or choose a task to see its days.',
       ]);
-      expect(kWhatsNewNotes.containsKey(111), isFalse);
-      // A tester coming from 107 sees all four, within the cap.
-      expect(whatsNewLines(lastSeen: null, current: 112), kWhatsNewNotes[112]);
-      expect(whatsNewLines(lastSeen: 107, current: 112).length, kWhatsNewMaxLines);
-      // An internal tester who saw 111's screen still gets 112's.
-      expect(whatsNewLines(lastSeen: 111, current: 112), kWhatsNewNotes[112]);
+      expect(kWhatsNewNotes.keys, [114]);
+      // An internal tester who saw 112's screen, or is on 113, gets 114's.
+      expect(whatsNewLines(lastSeen: 112, current: 114), kWhatsNewNotes[114]);
+      expect(whatsNewLines(lastSeen: 113, current: 114), kWhatsNewNotes[114]);
     });
 
-    test('113 has no notes of its own: from 107 it is still 112\'s four; from 112, nothing', () {
-      expect(kWhatsNewNotes.containsKey(113), isFalse);
-      // A family tester on 107 never had the flags (107 predates them).
+    test('a family tester coming from 107 (no flags, an account already there) sees 114\'s lines', () {
       final from107 = decideFirstRun(
         onboardingSeen: null,
         lastSeenBuild: null,
-        currentBuild: 113,
+        currentBuild: 114,
         accountBeforeLaunch: true,
       );
-      expect(from107.view?.lines, kWhatsNewNotes[112]);
-      expect(from107.lastSeenBuild, 113);
-      final from112 = decideFirstRun(
-        onboardingSeen: true,
-        lastSeenBuild: 112,
-        currentBuild: 113,
-        accountBeforeLaunch: true,
-      );
-      expect(from112.view, isNull);
-      expect(from112.lastSeenBuild, 113);
+      expect(from107.view?.lines, kWhatsNewNotes[114]);
+      expect(from107.lastSeenBuild, 114);
+      expect(whatsNewLines(lastSeen: 107, current: 114), kWhatsNewNotes[114]);
     });
 
     test('a reset onboarding flag is onboarding again, even with an account already there', () {
@@ -169,7 +158,7 @@ void main() {
   group('the phone\'s flags', () {
     setUp(() => SharedPreferences.setMockInitialValues({}));
 
-    Future<FirstRunView?> open(FirstRunStore store, {bool account = true, int build = 112}) async {
+    Future<FirstRunView?> open(FirstRunStore store, {bool account = true, int build = 114}) async {
       final c = ProviderContainer(
         overrides: [
           firstRunStoreProvider.overrideWithValue(store),
@@ -197,7 +186,7 @@ void main() {
         PrefsFirstRunStore.lastSeenBuildKey: 110,
       });
       final store = PrefsFirstRunStore();
-      expect((await open(store))?.lines, kWhatsNewNotes[112]);
+      expect((await open(store))?.lines, kWhatsNewNotes[114]);
       expect(await open(store), isNull);
     });
 
@@ -213,7 +202,7 @@ void main() {
       await store.resetWhatsNew();
       final next = await open(store);
       expect(next?.kind, FirstRunKind.whatsNew);
-      expect(next?.lines, kWhatsNewNotes[112]);
+      expect(next?.lines, kWhatsNewNotes[114]);
       expect(await open(store), isNull);
     });
   });
@@ -263,7 +252,7 @@ void main() {
         bootPrecacheProvider.overrideWith((ref) => (_, _) async {}),
         firstRunStoreProvider.overrideWithValue(store),
         accountBeforeLaunchProvider.overrideWithValue(account),
-        currentBuildProvider.overrideWith((ref) async => 112),
+        currentBuildProvider.overrideWith((ref) async => 114),
       ],
       child: MaterialApp(theme: AppTheme.dark(), home: const BootGate()),
     );
@@ -311,7 +300,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(tester.widget<Text>(find.byKey(kFirstRunTitleKey)).data, "What's new");
-      for (final line in kWhatsNewNotes[112]!) {
+      for (final line in kWhatsNewNotes[114]!) {
         expect(find.text(line), findsOneWidget);
       }
       expect(find.text(kFirstRunHint), findsOneWidget);

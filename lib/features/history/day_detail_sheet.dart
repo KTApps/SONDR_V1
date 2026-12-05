@@ -51,7 +51,14 @@ const Color _kPhotoTint = Color(0x1A000000);
 /// Shows a day as a bottom sheet: the date and the day's ring, the photos
 /// taken, the time per task and the habits. Read-only, apart from deleting a
 /// photo — history is a record of what was true then.
-Future<void> showDayDetailSheet(BuildContext context, String dayKey) {
+///
+/// With [focusTaskId] — the calendar filtered to one task — the sheet opens
+/// on that task's first photo of the day, its row lit.
+Future<void> showDayDetailSheet(
+  BuildContext context,
+  String dayKey, {
+  String? focusTaskId,
+}) {
   final tokens = GreyscaleTokens.of(context);
   final media = MediaQuery.of(context);
   return showModalBottomSheet(
@@ -69,14 +76,17 @@ Future<void> showDayDetailSheet(BuildContext context, String dayKey) {
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
-    builder: (_) => DayDetailSheet(dayKey: dayKey),
+    builder: (_) => DayDetailSheet(dayKey: dayKey, focusTaskId: focusTaskId),
   );
 }
 
 class DayDetailSheet extends ConsumerStatefulWidget {
-  const DayDetailSheet({super.key, required this.dayKey});
+  const DayDetailSheet({super.key, required this.dayKey, this.focusTaskId});
 
   final String dayKey;
+
+  /// The task whose first photo the sheet opens on, if it has one that day.
+  final String? focusTaskId;
 
   @override
   ConsumerState<DayDetailSheet> createState() => _DayDetailSheetState();
@@ -94,6 +104,26 @@ class _DayDetailSheetState extends ConsumerState<DayDetailSheet> {
   bool _steering = false;
 
   int _count = 0;
+
+  /// Whether the opening photo has been settled: once, when the photos
+  /// first arrive, so scrolling afterwards is the reader's own.
+  bool _focused = false;
+
+  void _focus(List<Photo> photos) {
+    if (_focused || photos.isEmpty) return;
+    _focused = true;
+    final id = widget.focusTaskId;
+    if (id == null) return;
+    final index = photos.indexWhere((p) => p.taskId == id);
+    if (index <= 0) return;
+    _current = index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_row.hasClients) return;
+      _steering = true;
+      _row.jumpTo(math.min(index * _stride, _row.position.maxScrollExtent));
+      _steering = false;
+    });
+  }
 
   static const double _stride = kDayPhotoWidth + kDayPhotoGap;
 
@@ -151,6 +181,7 @@ class _DayDetailSheetState extends ConsumerState<DayDetailSheet> {
           const <Photo>[],
     ]..sort((a, b) => a.timestamp.compareTo(b.timestamp));
     _count = photos.length;
+    _focus(photos);
     final date = DayKey.parse(widget.dayKey);
     final habits = history.habits;
     final hasHabits = habits != null && habits.total > 0;

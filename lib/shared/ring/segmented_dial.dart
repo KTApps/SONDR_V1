@@ -35,7 +35,26 @@ class SegmentedDial extends StatefulWidget {
     this.center,
     this.fill,
     this.onInnerRingTap,
+    this.onlyTaskIndex,
+    this.onlyColor = _filled,
+    this.outerSolid,
+    this.innerSolid,
   });
+
+  /// Draw ONE task's slice and nothing else of the outer band: the slice
+  /// in [onlyColor], where it falls in the day's pie (the band is not
+  /// turned), the other slices left out. A day without that task shows
+  /// the band's empty track. The calendar's task filter.
+  final int? onlyTaskIndex;
+  final Color onlyColor;
+
+  /// The whole outer band in one colour — the calendar's habit filter
+  /// draws it as the empty track.
+  final Color? outerSolid;
+
+  /// The whole inner band in one colour: the empty track under a task
+  /// filter, filled under a habit filter on a day the habit was done.
+  final Color? innerSolid;
 
   /// Seconds logged today per task, in stable task order (zeros included).
   final List<double> taskTodaySeconds;
@@ -96,6 +115,8 @@ class SegmentedDial extends StatefulWidget {
   }
 
   _RingData _outer() {
+    final solid = outerSolid;
+    if (solid != null) return _RingData([_Seg(1, solid)], slits: false);
     // Tasks with time today, keeping their original index for selection.
     final entries = <MapEntry<int, double>>[];
     for (var i = 0; i < taskTodaySeconds.length; i++) {
@@ -107,7 +128,15 @@ class SegmentedDial extends StatefulWidget {
       return const _RingData([_Seg(1, _empty)], slits: false);
     }
 
+    final only = onlyTaskIndex;
+    if (only != null && !entries.any((e) => e.key == only)) {
+      return const _RingData([_Seg(1, _empty)], slits: false);
+    }
+
     Color colourFor(int taskIndex) {
+      if (only != null) {
+        return taskIndex == only ? onlyColor : const Color(0x00000000);
+      }
       if (selectedTaskIndex == null) return _filled; // collective: all filled
       return taskIndex == selectedTaskIndex ? _filled : _empty; // highlight one
     }
@@ -147,6 +176,8 @@ class SegmentedDial extends StatefulWidget {
   }
 
   _RingData _inner() {
+    final solid = innerSolid;
+    if (solid != null) return _RingData([_Seg(1, solid)], slits: false);
     if (habitStates.isEmpty) {
       // No habits defined → solid empty ring, no slits.
       return const _RingData([_Seg(1, _empty)], slits: false);

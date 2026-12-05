@@ -133,6 +133,27 @@ void main() {
       expect(whatsNewLines(lastSeen: 111, current: 112), kWhatsNewNotes[112]);
     });
 
+    test('113 has no notes of its own: from 107 it is still 112\'s four; from 112, nothing', () {
+      expect(kWhatsNewNotes.containsKey(113), isFalse);
+      // A family tester on 107 never had the flags (107 predates them).
+      final from107 = decideFirstRun(
+        onboardingSeen: null,
+        lastSeenBuild: null,
+        currentBuild: 113,
+        accountBeforeLaunch: true,
+      );
+      expect(from107.view?.lines, kWhatsNewNotes[112]);
+      expect(from107.lastSeenBuild, 113);
+      final from112 = decideFirstRun(
+        onboardingSeen: true,
+        lastSeenBuild: 112,
+        currentBuild: 113,
+        accountBeforeLaunch: true,
+      );
+      expect(from112.view, isNull);
+      expect(from112.lastSeenBuild, 113);
+    });
+
     test('a reset onboarding flag is onboarding again, even with an account already there', () {
       final d = decideFirstRun(
         onboardingSeen: false,

@@ -2436,7 +2436,7 @@ describe('build 107, replayed against these rules', () => {
     await assertSucceeds(unlike.commit());
   });
 
-  it('PASS: a comment and a reply to it; KNOWN, as before: a reader deleting a comment that has replies is refused', async () => {
+  it('PASS: a comment and a reply to it', async () => {
     const asC = as(C);
     const c = writeBatch(asC);
     c.set(doc(asC, 'posts/p/comments/c1'), {
@@ -2460,24 +2460,41 @@ describe('build 107, replayed against these rules', () => {
       actorUid: A, actorHandle: 'ann', fields: { postId: 'p', commentId: 'r1' },
     }));
     await assertSucceeds(r.commit());
+  });
 
-    // C deletes their comment; the reply under it goes in the same batch.
+  // DOCUMENTATION, not a target: 107 keeps this behaviour, and the rules
+  // are not loosened for it. Build 113 deletes one comment per write
+  // instead — see "deleting a comment and its replies, one per write".
+  it('FAIL (documented, unchanged in 107): a reader deleting their comment that has replies', async () => {
+    await seed(async (db) => {
+      await updateDoc(doc(db, 'posts/p'), { commentCount: 2 });
+      await setDoc(doc(db, 'posts/p/comments/c1'), { authorUid: C, audience: [A, C], text: 'Nice', createdAt: Timestamp.now() });
+      await setDoc(doc(db, 'posts/p/comments/r1'), { authorUid: A, audience: [A, C], text: 'Thanks', createdAt: Timestamp.now(), parentId: 'c1' });
+    });
+    const asC = as(C);
+    // 107 first looks the replies up with no audience filter, which the
+    // rules cannot prove for a reader, so the lookup itself is refused...
+    await assertFails(getDocs(query(collection(asC, 'posts/p/comments'), where('parentId', '==', 'c1'))));
+    // ...and its one batch moves the count by −(1 + replies), where a
+    // reader may move it by one. Refused under the rules live before 112
+    // as well.
     const d = writeBatch(asC);
     d.delete(doc(asC, 'posts/p/comments/c1'));
     d.delete(doc(asC, 'posts/p/comments/r1'));
     d.update(doc(asC, 'posts/p'), { commentCount: increment(-2) });
-    // 107 sends one increment of −(1 + replies); a reader may move a
-    // counter by one only, so the live rules refused this batch before
-    // this change as well (checked against them). Not made worse here.
     await assertFails(d.commit());
   });
 
-  it('PASS: deleting a comment with no replies', async () => {
+  it('PASS: deleting a comment with no replies — the batch; FAIL (documented): the reply lookup 107 runs before it', async () => {
     await seed(async (db) => {
       await setDoc(doc(db, 'posts/p/comments/c1'), { authorUid: C, audience: [A, C], text: 'x', createdAt: Timestamp.now() });
       await updateDoc(doc(db, 'posts/p'), { commentCount: 1 });
     });
     const db = as(C);
+    // 107 looks for replies first, with no audience filter. A reader's
+    // read rule needs one, so the lookup is refused even when it would
+    // find nothing — and 107 never reaches the batch.
+    await assertFails(getDocs(query(collection(db, 'posts/p/comments'), where('parentId', '==', 'c1'))));
     const d = writeBatch(db);
     d.delete(doc(db, 'posts/p/comments/c1'));
     d.update(doc(db, 'posts/p'), { commentCount: increment(-1) });
@@ -2516,5 +2533,146 @@ describe('build 107, replayed against these rules', () => {
     b.update(doc(db, 'posts/p'), { audience: arrayRemove(C) });
     b.update(doc(db, 'posts/p/comments/mine'), { audience: arrayRemove(C) });
     await assertSucceeds(b.commit());
+  });
+});
+
+/// deleteCommentThread, as lib/features/feed/posts_repository.dart has it:
+/// the reads first, then one comment per batch, each with its own −1, the
+/// replies before the comment they answer. [stopAfter] ends it after that
+/// many batches, the way an interruption would.
+async function deleteCommentThread(db, uid, postId, commentId, { stopAfter = Infinity } = {}) {
+  const postRef = doc(db, 'posts/' + postId);
+  const post = await getDoc(postRef);
+  if (!post.exists()) return;
+  const counts = post.get('commentCount') !== undefined;
+  let comment;
+  try {
+    comment = await getDoc(doc(db, 'posts/' + postId + '/comments/' + commentId));
+  } catch (e) {
+    if (e.code === 'permission-denied') return; // gone already, to a non-author
+    throw e;
+  }
+  if (!comment.exists()) return;
+  const col = collection(db, 'posts/' + postId + '/comments');
+  const q = post.get('authorUid') === uid
+    ? query(col, where('parentId', '==', commentId))
+    : query(col, where('parentId', '==', commentId), where('audience', 'array-contains', uid));
+  const replies = (await getDocs(q)).docs;
+  let done = 0;
+  for (const ref of [...replies.map((r) => r.ref), comment.ref]) {
+    if (done++ >= stopAfter) return;
+    const batch = writeBatch(db);
+    batch.delete(ref);
+    if (counts) batch.update(postRef, { commentCount: increment(-1) });
+    await batch.commit();
+  }
+}
+
+describe('deleting a comment and its replies, one per write', () => {
+  const E = 'uid_friend_two';
+  const aud = [A, C, E];
+
+  /// Post by A; comment c1 by [by]; [replies] replies under it, written
+  /// alternately by A and E; and one unrelated comment, so the count
+  /// never lands on 0 by luck.
+  async function thread({ by = C, replies = 0, counters = true } = {}) {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'posts/p'), {
+        authorUid: A, audience: aud, createdAt: Timestamp.now(),
+        ...(counters ? { likeCount: 0, commentCount: 2 + replies } : {}),
+      });
+      await setDoc(doc(db, 'posts/p/comments/c1'), { authorUid: by, audience: aud, text: 'x', createdAt: Timestamp.now() });
+      for (let i = 1; i <= replies; i++) {
+        await setDoc(doc(db, 'posts/p/comments/r' + i), {
+          authorUid: i % 2 ? A : E, audience: aud, text: 'r', createdAt: Timestamp.now(), parentId: 'c1',
+        });
+      }
+      await setDoc(doc(db, 'posts/p/comments/other'), { authorUid: E, audience: aud, text: 'o', createdAt: Timestamp.now() });
+    });
+  }
+
+  /// What is left under the post, and the count — which must be the same number.
+  async function left() {
+    let out;
+    await seed(async (db) => {
+      const ids = (await getDocs(collection(db, 'posts/p/comments'))).docs.map((d) => d.id).sort();
+      out = { ids, count: (await getDoc(doc(db, 'posts/p'))).get('commentCount') };
+    });
+    return out;
+  }
+
+  beforeEach(async () => { await env.clearFirestore(); });
+
+  for (const n of [0, 1, 3]) {
+    it(`a friend deletes their own comment with ${n} repl${n === 1 ? 'y' : 'ies'}`, async () => {
+      await thread({ replies: n });
+      await assertSucceeds(deleteCommentThread(as(C), C, 'p', 'c1'));
+      assert.deepEqual(await left(), { ids: ['other'], count: 1 });
+    });
+  }
+
+  it("the post's author deletes a friend's comment with replies", async () => {
+    await thread({ replies: 3 });
+    await assertSucceeds(deleteCommentThread(as(A), A, 'p', 'c1'));
+    assert.deepEqual(await left(), { ids: ['other'], count: 1 });
+  });
+
+  it("the post's author deletes their own comment with replies", async () => {
+    await thread({ by: A, replies: 2 });
+    await assertSucceeds(deleteCommentThread(as(A), A, 'p', 'c1'));
+    assert.deepEqual(await left(), { ids: ['other'], count: 1 });
+  });
+
+  it('interrupted half-way, the count matches what is left; run again, it ends exact', async () => {
+    await thread({ replies: 3 });
+    await assertSucceeds(deleteCommentThread(as(C), C, 'p', 'c1', { stopAfter: 2 }));
+    const mid = await left();
+    assert.equal(mid.count, mid.ids.length, 'count matches the comments still there');
+    assert.equal(mid.ids.length, 3);
+    assert.ok(mid.ids.includes('c1'), 'the comment goes last');
+    await assertSucceeds(deleteCommentThread(as(C), C, 'p', 'c1'));
+    assert.deepEqual(await left(), { ids: ['other'], count: 1 });
+    // A third run over a finished thread moves nothing.
+    await assertSucceeds(deleteCommentThread(as(C), C, 'p', 'c1'));
+    assert.deepEqual(await left(), { ids: ['other'], count: 1 });
+  });
+
+  it('interrupted with only the comment left, the retry takes it', async () => {
+    await thread({ replies: 1 });
+    await assertSucceeds(deleteCommentThread(as(C), C, 'p', 'c1', { stopAfter: 1 }));
+    assert.deepEqual(await left(), { ids: ['c1', 'other'], count: 2 });
+    await assertSucceeds(deleteCommentThread(as(C), C, 'p', 'c1'));
+    assert.deepEqual(await left(), { ids: ['other'], count: 1 });
+  });
+
+  it('a reply narrowed away from the friend stays, and stays counted', async () => {
+    await thread({ replies: 2 });
+    await seed(async (db) => { await updateDoc(doc(db, 'posts/p/comments/r2'), { audience: [A, E] }); });
+    await assertSucceeds(deleteCommentThread(as(C), C, 'p', 'c1'));
+    assert.deepEqual(await left(), { ids: ['other', 'r2'], count: 2 });
+  });
+
+  it('a post from before counters: the comments go, no counter is written', async () => {
+    await thread({ replies: 2, counters: false });
+    await assertSucceeds(deleteCommentThread(as(C), C, 'p', 'c1'));
+    assert.deepEqual(await left(), { ids: ['other'], count: undefined });
+  });
+
+  it('a friend may not delete somebody else\'s comment this way', async () => {
+    await thread({ by: E, replies: 1 });
+    await assertFails(deleteCommentThread(as(C), C, 'p', 'c1'));
+    assert.deepEqual(await left(), { ids: ['c1', 'other', 'r1'], count: 3 });
+  });
+
+  it('before: the friend\'s reply lookup without the audience filter, and one −(1 + replies) batch, are both refused', async () => {
+    await thread({ replies: 1 });
+    const db = as(C);
+    await assertFails(getDocs(query(collection(db, 'posts/p/comments'), where('parentId', '==', 'c1'))));
+    const b = writeBatch(db);
+    b.delete(doc(db, 'posts/p/comments/c1'));
+    b.delete(doc(db, 'posts/p/comments/r1'));
+    b.update(doc(db, 'posts/p'), { commentCount: increment(-2) });
+    await assertFails(b.commit());
+    assert.deepEqual(await left(), { ids: ['c1', 'other', 'r1'], count: 3 });
   });
 });

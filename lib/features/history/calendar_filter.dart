@@ -340,3 +340,42 @@ class FilterPickerBody extends StatelessWidget {
     );
   }
 }
+
+/// A picker of tasks alone — "Choose a task" on "Your work": active tasks,
+/// then archived in grey, the current one bold. Tapping one applies it and
+/// closes; tapping the current one clears it and closes. [onChanged] hears
+/// the task's id, null for none.
+Future<void> showTaskChoiceSheet(
+  BuildContext context,
+  WidgetRef ref, {
+  required String title,
+  required String? current,
+  required ValueChanged<String?> onChanged,
+}) {
+  final active = ref.read(activeTasksProvider);
+  final archived = ref.read(archivedTasksProvider);
+  return showBlurSheet(context, (handle) {
+    BlurItem item(Task t, {bool quiet = false}) {
+      final chosen = t.id == current;
+      return BlurItem(
+        label: t.name,
+        quiet: quiet,
+        weight: chosen ? FontWeight.w700 : FontWeight.w400,
+        onTap: () {
+          onChanged(chosen ? null : t.id);
+          handle.close();
+        },
+      );
+    }
+
+    final items = [
+      for (final t in active) item(t),
+      for (final t in archived) item(t, quiet: true),
+    ];
+    return BlurView(
+      title: title,
+      pinned: (context, titleBottom) =>
+          FilterPickerBody(titleBottom: titleBottom, items: items),
+    );
+  });
+}

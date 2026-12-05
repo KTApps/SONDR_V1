@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'app.dart';
 import 'core/backend.dart';
 import 'features/first_run/first_run.dart';
+import 'features/photos/work_links.dart';
 import 'features/presence/presence_writer.dart';
 import 'firebase_options.dart';
 
@@ -53,6 +54,8 @@ Future<void> main() async {
   // Held here rather than by a widget: a widget's providers pause while a
   // route covers it, and Stop deletes the record under the camera.
   container.listen(presenceWriterProvider, (_, _) {});
+  // Older shares linked to their posts, once, behind everything.
+  container.listen(workLinksProvider, (_, _) {});
   runApp(
     UncontrolledProviderScope(container: container, child: const SondrApp()),
   );

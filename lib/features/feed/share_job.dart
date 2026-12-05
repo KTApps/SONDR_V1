@@ -616,8 +616,11 @@ abstract class ShareBackend {
   /// finished: taken down with the job that was to finish it.
   Future<void> deletePendingPost(String postId);
 
-  Future<void> setCover(String taskId, int milestoneHours, {String? coverUrl, String? thumbUrl});
-  Future<void> markShared(List<String> photoIds);
+  /// The milestone's collage: the cover it was shared with, and the post.
+  Future<void> setCover(String taskId, int milestoneHours, {String? coverUrl, String? thumbUrl, String? postId});
+
+  /// Tag the photos shared; [postId] when they are a session post's own.
+  Future<void> markShared(List<String> photoIds, {String? postId});
 
   /// The job's files, when it is cancelled before it finished.
   Future<void> deleteFiles(List<String> paths);
@@ -992,14 +995,22 @@ class ShareJobRunner {
     if (job.step.index < ShareStep.done.index) {
       _checkCancelled(job.postId);
       await Future.wait([
-        if (job.isMilestone && (job.coverUrl != null || job.thumbUrl != null))
+        if (job.isMilestone)
           backend.setCover(
             job.taskId,
             job.milestoneHours!,
             coverUrl: job.coverUrl,
             thumbUrl: job.thumbUrl,
+            postId: job.postId,
           ),
-        backend.markShared([for (final p in job.photos) p.id]),
+        // A session post is its photo: the photo is linked to it. A
+        // milestone's photos are tagged shared but linked to nothing — the
+        // milestone is, on its collage — so a photo's own post is never
+        // overwritten by a milestone it was gathered into.
+        backend.markShared(
+          [for (final p in job.photos) p.id],
+          postId: job.isMilestone ? null : job.postId,
+        ),
       ]);
       trace?.mark('collage, tags');
       job = job.copyWith(step: ShareStep.done);

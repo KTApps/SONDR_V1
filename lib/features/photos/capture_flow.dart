@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/backend.dart';
 import '../../core/utils/date.dart';
 import '../../core/debug_tools.dart';
 import '../../shared/cached_photo.dart';
@@ -170,6 +171,80 @@ Future<void> runCaptureFlow(
     }
     if (!context.mounted) return;
   }
+}
+
+/// Share a photo taken before as its own session post, from "Your work":
+/// the review exactly as after a session — the card as it will be posted,
+/// the caption, Share over Keep — with no camera behind it, so no Retake.
+/// Keep changes nothing: the photo is already kept. Returns whether it
+/// was shared.
+Future<bool> sharePhotoLater(
+  BuildContext context,
+  WidgetRef ref,
+  Photo photo,
+) async {
+  final coverStyles = CoverTextStyles.of(context);
+  final profile = await ref.read(currentProfileProvider.future);
+  if (!context.mounted) return false;
+  final cumulative = photo.cumulativeSeconds ?? photo.sessionSeconds;
+  final outcome = await Navigator.of(context).push<ReviewOutcome>(
+    MaterialPageRoute(
+      builder: (_) => CaptureReviewScreen(
+        shotUrl: photo.photoUrl,
+        taskName: photo.taskName,
+        sessionSeconds: photo.sessionSeconds,
+        bandSeconds: bandSecondsAfter(cumulative),
+        handle: profile?.username ?? '',
+        share: ref.read(isGuestProvider) ? ShareState.guest : ShareState.allowed,
+        canRetake: false,
+        onKeep: (_) async => true,
+        onShare: (ref, caption) async {
+          final trace = await _beginShare(
+            ref,
+            type: PostType.session,
+            shot: null,
+            chosen: [(photo: photo, framing: PhotoFraming.none)],
+            caption: caption,
+            taskId: photo.taskId,
+            taskName: photo.taskName,
+            sessionSeconds: photo.sessionSeconds,
+            cumulativeSeconds: cumulative,
+            coverStyles: coverStyles,
+          );
+          return trace != null;
+        },
+      ),
+    ),
+  );
+  return outcome == ReviewOutcome.shared;
+}
+
+/// Share a milestone that was never shared, from "Your work": Arrange,
+/// then the final look, from the stretch's photos, as at the milestone
+/// itself with the camera skipped. Returns whether it was shared.
+Future<bool> shareMilestoneLater(
+  BuildContext context,
+  WidgetRef ref, {
+  required Task task,
+  required int milestoneHours,
+  required List<Photo> bandPhotos,
+}) async {
+  final result = await _milestoneJourney(
+    context,
+    ref,
+    shot: null,
+    arrangement: null,
+    taskId: task.id,
+    taskName: task.name,
+    sessionSeconds: 0,
+    cumulativeSeconds: milestoneHours * 3600,
+    milestoneHours: milestoneHours,
+    totalHours: task.totalSeconds ~/ 3600,
+    bandPhotos: bandPhotos,
+    coverStyles: CoverTextStyles.of(context),
+    share: ref.read(isGuestProvider) ? ShareState.guest : ShareState.allowed,
+  );
+  return result.shared;
 }
 
 /// Arrange, then the final look, for a milestone. Returns whether the

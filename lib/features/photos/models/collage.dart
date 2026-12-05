@@ -14,6 +14,7 @@ class Collage {
     this.createdAt,
     this.coverUrl,
     this.thumbUrl,
+    this.postId,
   });
 
   final String taskId;
@@ -41,6 +42,15 @@ class Collage {
   /// the Milestones page. Null with [coverUrl].
   final String? thumbUrl;
 
+  /// The milestone post this was shared as — written beside the cover from
+  /// build 114, and linked once for older shares where exactly one post
+  /// could be the one.
+  final String? postId;
+
+  /// Whether the milestone was shared: linked to its post, or carrying
+  /// the cover it was shared with.
+  bool get isShared => postId != null || coverUrl != null;
+
   /// Deterministic id — one collage per task+milestone.
   String get id => docId(taskId, milestoneHours);
 
@@ -57,6 +67,7 @@ class Collage {
         createdAt: _parseTime(map['createdAt']),
         coverUrl: map['coverUrl'] as String?,
         thumbUrl: map['thumbUrl'] as String?,
+        postId: map['postId'] as String?,
       );
 }
 

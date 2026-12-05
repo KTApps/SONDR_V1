@@ -24,6 +24,7 @@ class Photo {
     this.milestoneHours,
     this.cumulativeSeconds,
     this.sharedAt,
+    this.postId,
   });
 
   final String taskId;
@@ -72,6 +73,13 @@ class Photo {
   /// share made after the field existed.
   bool get isShared => sharedAt != null;
 
+  /// The session post this photo went into, when it was shared as one —
+  /// written beside [sharedAt] from build 114, and linked once for older
+  /// shares where exactly one post could be the one. Null for a photo
+  /// never shared, shared only inside a milestone, or shared before the
+  /// link existed and not linkable.
+  final String? postId;
+
   /// Deterministic, self-describing id: `{taskId}_{timestamp}`. Dedupe is
   /// trivial and identity is readable. Equals the Firestore document id by
   /// construction, so [Photo.fromMap] needs no separate id argument.
@@ -93,6 +101,7 @@ class Photo {
         'milestoneHours': milestoneHours,
         'cumulativeSeconds': cumulativeSeconds,
         'sharedAt': sharedAt,
+        'postId': ?postId,
       };
 
   /// Rebuild from a stored document. Tolerates numbers coming back as `num`.
@@ -109,6 +118,7 @@ class Photo {
       milestoneHours: (map['milestoneHours'] as num?)?.toInt(),
       cumulativeSeconds: (map['cumulativeSeconds'] as num?)?.toInt(),
       sharedAt: (map['sharedAt'] as num?)?.toInt(),
+      postId: map['postId'] as String?,
     );
   }
 }

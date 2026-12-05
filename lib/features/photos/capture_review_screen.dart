@@ -68,7 +68,12 @@ class CaptureReviewScreen extends StatelessWidget {
     this.handle = '',
     this.onKeep,
     this.onShare,
+    this.canRetake = true,
   });
+
+  /// Retake, at the top right. Off when the photo was taken before — a
+  /// share from "Your work" — and there is no camera to go back to.
+  final bool canRetake;
 
   /// The new photo as a file:// URL, exactly as it will be posted — or
   /// null for a session whose camera was skipped, which cannot post.
@@ -109,7 +114,9 @@ class CaptureReviewScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ShareReviewScaffold(
-      trailing: Builder(
+      trailing: !canRetake
+          ? null
+          : Builder(
         builder: (context) => SondrAction(
           label: 'Retake',
           supporting: true,

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sondr/core/theme/app_theme.dart';
-import 'package:sondr/features/photos/milestones_screen.dart';
+import 'package:sondr/features/photos/your_work_screen.dart';
 import 'package:sondr/features/profile/profile_providers.dart';
 import 'package:sondr/features/tasks/delete_task.dart';
 import 'package:sondr/features/tasks/models/task.dart';
@@ -446,7 +446,7 @@ void main() async {
     });
   });
 
-  testWidgets('the Milestones page still shows an archived task', (
+  testWidgets('"Your work" still shows an archived task\'s milestone', (
     tester,
   ) async {
     // The one hard guarantee: archiving touches what you choose from, never
@@ -463,12 +463,12 @@ void main() async {
         container: c,
         child: MaterialApp(
           theme: AppTheme.dark(),
-          home: const MilestonesScreen(),
+          home: const YourWorkScreen(),
         ),
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Golf'), findsOneWidget);
+    expect(find.text('20 hours on Golf'), findsOneWidget);
   });
 }
 

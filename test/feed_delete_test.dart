@@ -10,6 +10,7 @@ import 'package:sondr/core/utils/figma_scale.dart';
 import 'package:sondr/features/feed/models/post.dart';
 import 'package:sondr/features/feed/widgets/deletable_post_card.dart';
 import 'package:sondr/shared/blur_sheet.dart';
+import 'package:sondr/shared/hold_to_delete.dart';
 import 'package:sondr/features/reports/report.dart';
 
 const _author = PostAuthor(username: 'x', displayName: 'X');
@@ -168,6 +169,41 @@ void main() {
     await tester.pumpAndSettle();
     expect(attempts, 2);
     expect(find.text(kDeleteFailed), findsNothing);
+    expect(find.byType(BlurSheet), findsNothing);
+  });
+
+  testWidgets('after the refactor onto the shared hold: press, haptic, the same question, a failure that stays open, then the delete', (tester) async {
+    final haptics = recordHaptics(tester);
+    var attempts = 0;
+    final deleted = <Post>[];
+    await _pump(
+      tester,
+      viewerUid: 'me',
+      post: _post(authorUid: 'me'),
+      onDelete: (p) async {
+        attempts++;
+        if (attempts == 1) throw FirebaseException(plugin: 'cloud_firestore', code: 'unavailable');
+        deleted.add(p);
+      },
+    );
+    // The card is the shared hold, not a second copy of it.
+    expect(find.descendant(of: find.byType(DeletablePostCard), matching: find.byType(HoldToAsk)), findsOneWidget);
+    await tester.longPress(find.byType(DeletablePostCard));
+    await tester.pumpAndSettle();
+    expect(haptics, ['HapticFeedbackType.mediumImpact']);
+    expect(find.text('Delete this post?'), findsOneWidget);
+    expect(
+      find.text("It will be removed from your friends' feeds. Your photos and your logged time stay. This can't be undone."),
+      findsOneWidget,
+    );
+    expect(find.text('Back'), findsOneWidget);
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(find.text(kDeleteFailed), findsOneWidget);
+    expect(find.text('Delete this post?'), findsOneWidget, reason: 'still open');
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(deleted.single.id, 'p1');
     expect(find.byType(BlurSheet), findsNothing);
   });
 

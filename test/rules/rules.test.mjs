@@ -8,7 +8,7 @@ import {
 } from '@firebase/rules-unit-testing';
 import {
   Timestamp, arrayRemove, arrayUnion, collection, collectionGroup, deleteDoc, doc, getDoc, getDocs,
-  increment, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where,
+  deleteField, increment, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where,
   writeBatch,
 } from 'firebase/firestore';
 
@@ -2534,6 +2534,44 @@ describe('build 107, replayed against these rules', () => {
     b.update(doc(db, 'posts/p/comments/mine'), { audience: arrayRemove(C) });
     await assertSucceeds(b.commit());
   });
+
+  // Build 107's own photo and milestone writes, which "Your work" adds a
+  // postId beside. Its shapes, from 796efaa: PhotosRepository.savePhoto
+  // (Photo.toMap), markShared, and the collage's saveAuto / saveEdited /
+  // removePhoto (whole-document sets) and setCover (update).
+  it('PASS: a photo saved, then tagged shared', async () => {
+    const db = as(A);
+    const ref = doc(db, 'users/' + A + '/photos/golf_1');
+    await assertSucceeds(setDoc(ref, {
+      taskId: 'golf', taskName: 'Golf', dayKey: '2026-12-01', timestamp: 1, sessionSeconds: 60,
+      photoUrl: 'https://x/1.jpg', storagePath: 'users/' + A + '/photos/golf_1.jpg',
+      milestoneHours: null, cumulativeSeconds: 60, sharedAt: null,
+    }));
+    const b = writeBatch(db);
+    b.update(ref, { sharedAt: 1700000000000000 });
+    await assertSucceeds(b.commit());
+  });
+
+  it('PASS: a collage composed, curated and given its cover', async () => {
+    const db = as(A);
+    const ref = doc(db, 'users/' + A + '/collages/golf_20');
+    const body = (ids, edited) => ({ taskId: 'golf', milestoneHours: 20, photoIds: ids, edited, createdAt: serverTimestamp() });
+    await assertSucceeds(setDoc(ref, body(['golf_1', 'golf_2'], false)));
+    await assertSucceeds(setDoc(ref, body(['golf_1'], true)));
+    await assertSucceeds(updateDoc(ref, { coverUrl: 'https://x/c.jpg', thumbUrl: 'https://x/t.jpg' }));
+  });
+
+  it('PASS: 107 rewriting a photo or a collage that already carries a postId', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'users/' + A + '/photos/golf_1'), { taskId: 'golf', timestamp: 1, sharedAt: 5, postId: 'p' });
+      await setDoc(doc(db, 'users/' + A + '/collages/golf_20'), { taskId: 'golf', milestoneHours: 20, photoIds: ['golf_1'], edited: false, postId: 'm' });
+    });
+    const db = as(A);
+    await assertSucceeds(updateDoc(doc(db, 'users/' + A + '/photos/golf_1'), { sharedAt: 6 }));
+    await assertSucceeds(setDoc(doc(db, 'users/' + A + '/collages/golf_20'), {
+      taskId: 'golf', milestoneHours: 20, photoIds: ['golf_1'], edited: true, createdAt: serverTimestamp(),
+    }));
+  });
 });
 
 /// deleteCommentThread, as lib/features/feed/posts_repository.dart has it:
@@ -2674,5 +2712,84 @@ describe('deleting a comment and its replies, one per write', () => {
     b.update(doc(db, 'posts/p'), { commentCount: increment(-2) });
     await assertFails(b.commit());
     assert.deepEqual(await left(), { ids: ['c1', 'other', 'r1'], count: 3 });
+  });
+});
+
+describe("a share's postId, on the owner's own photo and collage", () => {
+  beforeEach(async () => {
+    await env.clearFirestore();
+    await seed(async (db) => {
+      await setDoc(doc(db, 'users/' + A + '/photos/golf_1'), { taskId: 'golf', taskName: 'Golf', timestamp: 1, sharedAt: null });
+      await setDoc(doc(db, 'users/' + A + '/collages/golf_20'), { taskId: 'golf', milestoneHours: 20, photoIds: ['golf_1'], edited: false });
+    });
+  });
+
+  it('the owner writes it beside sharedAt, and on the collage beside the cover', async () => {
+    const db = as(A);
+    const b = writeBatch(db);
+    b.update(doc(db, 'users/' + A + '/photos/golf_1'), { sharedAt: 7, postId: 'p1' });
+    await assertSucceeds(b.commit());
+    await assertSucceeds(updateDoc(doc(db, 'users/' + A + '/collages/golf_20'), { coverUrl: 'c', thumbUrl: 't', postId: 'm1' }));
+    // Cleared quietly when the post has gone.
+    await assertSucceeds(updateDoc(doc(db, 'users/' + A + '/photos/golf_1'), { postId: deleteField() }));
+  });
+
+  it('nobody else can write it — a friend, a stranger, or nobody signed in', async () => {
+    for (const db of [as(C), as(D), env.unauthenticatedContext().firestore()]) {
+      await assertFails(updateDoc(doc(db, 'users/' + A + '/photos/golf_1'), { postId: 'forged' }));
+      await assertFails(updateDoc(doc(db, 'users/' + A + '/collages/golf_20'), { postId: 'forged' }));
+      await assertFails(setDoc(doc(db, 'users/' + A + '/photos/golf_2'), { taskId: 'golf', postId: 'forged' }));
+    }
+  });
+});
+
+describe('"Your work": the author reading their own posts and the comments under them', () => {
+  beforeEach(async () => {
+    await env.clearFirestore();
+    await seed(async (db) => {
+      for (const f of [C]) {
+        await setDoc(doc(db, 'friendships/' + pairId(A, f)), { users: [A, f].sort(), status: 'accepted' });
+      }
+      await setDoc(doc(db, 'posts/s1'), { authorUid: A, audience: [A, C], type: 'session', taskName: 'Golf', createdAt: Timestamp.fromMillis(Date.now() - 86400000 * 30) });
+      await setDoc(doc(db, 'posts/m1'), { authorUid: A, audience: [A], type: 'milestone', taskName: 'Golf', milestoneHours: 20, createdAt: Timestamp.now() });
+      await setDoc(doc(db, 'posts/other'), { authorUid: C, audience: [A, C], type: 'session', taskName: 'Chess', createdAt: Timestamp.now() });
+      await setDoc(doc(db, 'posts/s1/comments/c1'), { authorUid: C, audience: [A, C], text: 'nice', createdAt: Timestamp.now() });
+      // A comment its writer narrowed away from the author.
+      await setDoc(doc(db, 'posts/s1/comments/c2'), { authorUid: C, audience: [C], text: 'aside', createdAt: Timestamp.now() });
+    });
+  });
+
+  it('one of their posts by id, a month old, after it has left Posts', async () => {
+    await assertSucceeds(getDoc(doc(as(A), 'posts/s1')));
+    await assertSucceeds(getDoc(doc(as(A), 'posts/m1')));
+  });
+
+  it("a post that has gone is refused, which the app reads as deleted", async () => {
+    await seed(async (db) => { await deleteDoc(doc(db, 'posts/s1')); });
+    // A missing post: the rule reads resource.data, which is null, so the
+    // read is REFUSED rather than answered "not there". The app takes a
+    // refused read of its own link as a deleted post.
+    await assertFails(getDoc(doc(as(A), 'posts/s1')));
+  });
+
+  it('every post of theirs, by the backfill and the page: authorUid + audience contains me, newest first', async () => {
+    const q = query(collection(as(A), 'posts'), where('authorUid', '==', A), where('audience', 'array-contains', A), orderBy('createdAt', 'desc'));
+    const snap = await assertSucceeds(getDocs(q));
+    assert.deepEqual(snap.docs.map((d) => d.id).sort(), ['m1', 's1']);
+  });
+
+  it('the comments under their post: the latest two, and all of them in the sheet', async () => {
+    const col = collection(as(A), 'posts/s1/comments');
+    await assertSucceeds(getDocs(query(col, where('audience', 'array-contains', A), orderBy('createdAt'))));
+    const all = await assertSucceeds(getDocs(query(col, orderBy('createdAt', 'desc'), limit(2))));
+    assert.equal(all.size, 2);
+  });
+
+  it('nobody else reads them that way', async () => {
+    const q = query(collection(as(D), 'posts'), where('authorUid', '==', A), where('audience', 'array-contains', D));
+    const snap = await assertSucceeds(getDocs(q));
+    assert.equal(snap.size, 0);
+    await assertFails(getDoc(doc(as(D), 'posts/s1')));
+    await assertFails(getDocs(query(collection(as(D), 'posts/s1/comments'), orderBy('createdAt'))));
   });
 });

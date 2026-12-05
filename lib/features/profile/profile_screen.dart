@@ -17,7 +17,7 @@ import '../friends/friends_repository.dart';
 import '../friends/friends_screen.dart';
 import '../habits/habits_providers.dart';
 import '../feed/widgets/milestone_cover.dart';
-import '../photos/milestones_screen.dart';
+import '../photos/your_work_screen.dart';
 import '../photos/models/photo.dart';
 import '../photos/photos_repository.dart';
 import '../photos/photo_viewer_sets.dart';
@@ -706,7 +706,7 @@ class _MilestonesRow extends ConsumerWidget {
       behavior: HitTestBehavior.opaque,
       onTap: () => Navigator.of(
         context,
-      ).push(MaterialPageRoute(builder: (_) => const MilestonesScreen())),
+      ).push(MaterialPageRoute(builder: (_) => const YourWorkScreen())),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -872,7 +872,7 @@ class _TaskTile extends StatelessWidget {
   final Task task;
 
   /// The Milestones page's own task ring — Ø56 at the shared thin stroke (see
-  /// _DoneRing in milestones_screen.dart), so a ring is the same size and the
+  /// DoneRing in milestone_edit.dart), so a ring is the same size and the
   /// same weight on both screens. The TONE is not shared: this one is
   /// progress, so it stays grey, and white remains a milestone reached.
   static const double ringSize = kProfileRingTileSize;
@@ -894,7 +894,16 @@ class _TaskTile extends StatelessWidget {
     );
     final nameStyle = profileRingLabelStyle(context);
 
-    return SizedBox(
+    // Tapped: "Your work", with this task chosen.
+    return GestureDetector(
+      key: ValueKey('profile-task-${task.id}'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => YourWorkScreen(initialTaskId: task.id),
+        ),
+      ),
+      child: SizedBox(
       width: _kRingTileWidth * scale,
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -926,6 +935,7 @@ class _TaskTile extends StatelessWidget {
             style: nameStyle,
           ),
         ],
+      ),
       ),
     );
   }

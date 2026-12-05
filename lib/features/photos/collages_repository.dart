@@ -66,7 +66,7 @@ class CollagesRepository {
         'photoIds': remaining,
         'edited': collage.edited,
         'createdAt': data['createdAt'] ?? FieldValue.serverTimestamp(),
-      });
+      }, SetOptions(merge: true));
     }
     return removedFrom;
   }
@@ -99,7 +99,7 @@ class CollagesRepository {
       'photoIds': photoIds,
       'edited': false,
       'createdAt': existing.data()?['createdAt'] ?? FieldValue.serverTimestamp(),
-    });
+    }, SetOptions(merge: true));
   }
 
   /// Put the crossing photo into this milestone's stored collage, if there
@@ -125,7 +125,7 @@ class CollagesRepository {
       'photoIds': ids,
       'edited': collage.edited,
       'createdAt': data['createdAt'] ?? FieldValue.serverTimestamp(),
-    });
+    }, SetOptions(merge: true));
   }
 
   /// Persist a user-curated collage: the kept [photoIds] with `edited: true`. No
@@ -145,7 +145,7 @@ class CollagesRepository {
       'photoIds': photoIds,
       'edited': true,
       'createdAt': existing.data()?['createdAt'] ?? FieldValue.serverTimestamp(),
-    });
+    }, SetOptions(merge: true));
   }
 
   /// Record the cover and the thumbnail the milestone was shared with on
@@ -158,12 +158,27 @@ class CollagesRepository {
     int milestoneHours, {
     String? coverUrl,
     String? thumbUrl,
+    String? postId,
   }) async {
     final ref = _col.doc(Collage.docId(taskId, milestoneHours));
     final existing = await ref.get();
     if (!existing.exists) return;
-    await ref.update({'coverUrl': ?coverUrl, 'thumbUrl': ?thumbUrl});
+    if (coverUrl == null && thumbUrl == null && postId == null) return;
+    await ref.update({
+      'coverUrl': ?coverUrl,
+      'thumbUrl': ?thumbUrl,
+      'postId': ?postId,
+    });
   }
+
+  /// The milestone's post has gone: the milestone is not shared any more.
+  /// The cover it was shared with goes too — it was the post's.
+  Future<void> clearPostLink(String taskId, int milestoneHours) =>
+      _col.doc(Collage.docId(taskId, milestoneHours)).update({
+        'postId': FieldValue.delete(),
+        'coverUrl': FieldValue.delete(),
+        'thumbUrl': FieldValue.delete(),
+      });
 
   /// Every collage, newest first. Single-field `orderBy(createdAt)` → automatic
   /// index, no composite.

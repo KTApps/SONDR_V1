@@ -16,7 +16,7 @@ import 'package:sondr/features/photos/models/collage.dart';
 import 'package:sondr/features/photos/models/photo.dart';
 import 'package:sondr/features/photos/collages_repository.dart';
 import 'package:sondr/features/photos/photo_viewer.dart';
-import 'package:sondr/features/photos/milestones_screen.dart';
+import 'package:sondr/features/photos/your_work_screen.dart';
 import 'package:sondr/features/photos/photos_repository.dart';
 import 'package:sondr/features/profile/milestone_strip.dart';
 import 'package:sondr/features/profile/profile_metrics.dart';
@@ -709,7 +709,7 @@ void main() {
       expectNoOverflow(tester);
     });
 
-    testWidgets('the heading opens the Milestones page on its default lens', (
+    testWidgets('the heading opens "Your work", all tasks', (
       tester,
     ) async {
       await pumpProfile(
@@ -718,9 +718,9 @@ void main() {
       );
       await tester.tap(find.text('Milestones'));
       await tester.pumpAndSettle();
-      expect(find.byType(MilestonesScreen), findsOneWidget);
-      // The page itself, not a journey: both lenses are on screen.
-      expect(find.text('Photos'), findsOneWidget);
+      expect(find.byType(YourWorkScreen), findsOneWidget);
+      expect(tester.widget<YourWorkScreen>(find.byType(YourWorkScreen)).initialTaskId, isNull);
+      expect(find.text('All tasks'), findsOneWidget);
     });
 
     testWidgets('a photo in the strip opens the viewer on it, not the page', (
@@ -743,7 +743,7 @@ void main() {
       expect(viewer.cover, isNotNull);
       expect(viewer.cover!.milestoneHours, 20);
       expect(viewer.index, 0);
-      expect(find.byType(MilestonesScreen, skipOffstage: false), findsNothing);
+      expect(find.byType(YourWorkScreen, skipOffstage: false), findsNothing);
       expect(find.text('Close'), findsOneWidget);
     });
 

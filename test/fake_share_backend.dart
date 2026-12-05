@@ -132,16 +132,24 @@ class FakeShareBackend implements ShareBackend {
   }
 
   @override
-  Future<void> setCover(String taskId, int milestoneHours, {String? coverUrl, String? thumbUrl}) async {
+  Future<void> setCover(String taskId, int milestoneHours, {String? coverUrl, String? thumbUrl, String? postId}) async {
     _maybeFail('setCover');
-    covers.add('$coverUrl|$thumbUrl');
+    if (coverUrl != null || thumbUrl != null) covers.add('$coverUrl|$thumbUrl');
+    coverPosts.add(postId);
   }
 
+  /// The post each setCover named.
+  final List<String?> coverPosts = [];
+
   @override
-  Future<void> markShared(List<String> photoIds) async {
+  Future<void> markShared(List<String> photoIds, {String? postId}) async {
     _maybeFail('markShared');
     tagged.add(photoIds);
+    taggedPosts.add(postId);
   }
+
+  /// The post each markShared linked its photos to, null for none.
+  final List<String?> taggedPosts = [];
 
   @override
   Future<void> deleteFiles(List<String> paths) async {

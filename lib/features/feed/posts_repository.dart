@@ -105,6 +105,40 @@ class PostsRepository {
     return withoutPending([for (final d in snap.docs) Post.fromMap(d.id, d.data())]);
   }
 
+  /// Every post of mine, newest first, uncapped — what "Your work" opens
+  /// a shared photo or milestone as, and what the one-time link backfill
+  /// matches against. [fromServer] is false when the answer is the cache's
+  /// alone: only a server answer may say a post has gone.
+  ///
+  /// The author is always in their own post's audience (the create rule
+  /// insists), so the same provable query a profile uses reaches all of
+  /// them, on the same (authorUid, audience, createdAt) index.
+  Future<({List<Post> posts, bool fromServer})> myPosts() async {
+    final snap = await _posts
+        .where('authorUid', isEqualTo: uid)
+        .where('audience', arrayContains: uid)
+        .orderBy('createdAt', descending: true)
+        .get();
+    return (
+      posts: [for (final d in snap.docs) Post.fromMap(d.id, d.data())],
+      fromServer: !snap.metadata.isFromCache,
+    );
+  }
+
+  /// The newest [count] comments under one of my posts, newest first. The
+  /// post's author may list every comment under it (see the rules), so no
+  /// audience filter is needed — or wanted: one narrowed away from them is
+  /// still theirs to see under their own post.
+  Future<List<Comment>> latestComments(String postId, {int count = 2}) async {
+    final snap = await _posts
+        .doc(postId)
+        .collection('comments')
+        .orderBy('createdAt', descending: true)
+        .limit(count)
+        .get();
+    return [for (final d in snap.docs) Comment.fromMap(d.id, d.data())];
+  }
+
   /// A fresh post id, made on the client, so a post can be written by id
   /// and a share retried without a second post.
   String newPostId() => _posts.doc().id;

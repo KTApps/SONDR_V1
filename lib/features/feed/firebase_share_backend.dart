@@ -131,11 +131,12 @@ class FirebaseShareBackend implements ShareBackend {
   Future<List<String>> audience() => posts.audience();
 
   @override
-  Future<void> setCover(String taskId, int milestoneHours, {String? coverUrl, String? thumbUrl}) =>
-      collages.setCover(taskId, milestoneHours, coverUrl: coverUrl, thumbUrl: thumbUrl);
+  Future<void> setCover(String taskId, int milestoneHours, {String? coverUrl, String? thumbUrl, String? postId}) =>
+      collages.setCover(taskId, milestoneHours, coverUrl: coverUrl, thumbUrl: thumbUrl, postId: postId);
 
   @override
-  Future<void> markShared(List<String> photoIds) => photos.markShared(photoIds);
+  Future<void> markShared(List<String> photoIds, {String? postId}) =>
+      photos.markShared(photoIds, postId: postId);
 
   @override
   Future<void> deleteFiles(List<String> paths) async {

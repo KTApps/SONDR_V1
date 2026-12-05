@@ -105,10 +105,10 @@ void main() {
       expect(d.lastSeenBuild, 112);
     });
 
-    test('skipped builds: every one newer than the last seen, newest first, at most 4 lines', () {
+    test('skipped builds: every one newer than the last seen, newest first, at most 5 lines', () {
       expect(
         whatsNewLines(lastSeen: 107, current: 111, notes: notes),
-        ['111 a', '111 b', '111 c', '110 a'],
+        ['111 a', '111 b', '111 c', '110 a', '110 b'],
       );
       expect(whatsNewLines(lastSeen: 109, current: 111, notes: notes).length, kWhatsNewMaxLines);
       // 109 has no notes: skipped, not an empty section.
@@ -120,11 +120,13 @@ void main() {
 
     test('the notes for 114, and none for 112 or 113', () {
       expect(kWhatsNewNotes[114], [
-        "Tap Tasks above the dial to pick what you're working on.",
-        "A friend's day is one card now: swipe through it.",
-        'See how many friends are in a session too. Turn yours off in More.',
-        'On your calendar, tap a day for a simpler view, or choose a task to see its days.',
+        'Tap Tasks above the dial to choose your task.',
+        "A friend's day is one card now. Swipe through it.",
+        'See how many friends are in a session. Turn yours off in More.',
+        'Tap a day on your calendar, or choose a task to see its days.',
+        'Your milestones and photos are one page now, with what friends said.',
       ]);
+      expect(kWhatsNewMaxLines, 5);
       expect(kWhatsNewNotes.keys, [114]);
       // An internal tester who saw 112's screen, or is on 113, gets 114's.
       expect(whatsNewLines(lastSeen: 112, current: 114), kWhatsNewNotes[114]);
@@ -398,6 +400,102 @@ void main() {
       expect(tester.widget<Text>(find.text(kOnboardingLines[1])).style!.color, tokens.textSecondary);
       expect(tester.widget<Text>(find.text(kOnboardingLines[2])).style!.color, tokens.textSecondary);
       expect(tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor, const Color(0xFF0A0A0A));
+    });
+
+    // Continue stays on Home's action line whenever the copy ends at least
+    // 24 above its word; otherwise it sits 24 under the copy and the
+    // screen scrolls, top-anchored. Swept over the smallest screens the
+    // app runs on (iOS 15: the first iPhone SE, then the SE of 2020) and
+    // the 13 Pro, at the smallest, default and largest tuned text sizes.
+    for (final (name, size, top) in [
+      ('SE (1st gen)', const Size(320, 568), 20.0),
+      ('SE (2nd/3rd gen)', const Size(375, 667), 20.0),
+      ('13 Pro', const Size(390, 844), 47.0),
+    ]) {
+      for (final ts in [0.824, 1.0, 1.235]) {
+        testWidgets("114's five lines on the $name at $ts: Continue never on the copy", (tester) async {
+          tester.view.physicalSize = size * 2;
+          tester.view.devicePixelRatio = 2;
+          tester.view.padding = FakeViewPadding(top: top * 2);
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            ProviderScope(
+              child: MaterialApp(
+                theme: AppTheme.dark(),
+                builder: (context, child) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(ts)),
+                  child: child!,
+                ),
+                home: FirstRunScreen(view: FirstRunView.whatsNew(kWhatsNewNotes[114]!), onContinue: () {}),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          final scale = figmaScale(tester.element(find.byType(FirstRunScreen)));
+          final lines = [for (final l in kWhatsNewNotes[114]!) tester.getRect(find.text(l))];
+          final copyEnd = lines.last.bottom;
+          final word = tester.getRect(find.text('Continue'));
+          final onLine = kHomeActionTop * scale + 12 * scale;
+          // Never on the copy: at least 24 clear, whichever way it went.
+          expect(word.top - copyEnd, greaterThanOrEqualTo(24 * scale - 0.5));
+          for (final r in lines) {
+            expect(r.right, lessThanOrEqualTo(size.width));
+          }
+          final moved = (word.top - onLine).abs() > 0.5;
+          if (moved) {
+            expect(word.top - copyEnd, closeTo(24 * scale, 0.5), reason: '24 under the copy');
+          }
+          final scrolls = find.byKey(kFirstRunScrollKey).evaluate().isNotEmpty;
+          // The table in the report.
+          // ignore: avoid_print
+          print('WHATSNEW $name text $ts: copy ends ${copyEnd.toStringAsFixed(0)}, '
+              'Continue at ${word.top.toStringAsFixed(0)} '
+              '(${moved ? 'moved, 24 under the copy' : "on Home's line"})'
+              '${scrolls ? ', scrolls' : ''}');
+          if (scrolls) {
+            // Top-anchored: the copy starts at 176 as always, and Continue is
+            // reachable by scrolling.
+            expect(lines.first.top, greaterThan(176 * scale));
+            await tester.drag(find.byKey(kFirstRunScrollKey), const Offset(0, -2000));
+            await tester.pumpAndSettle();
+            expect(tester.getRect(find.text('Continue')).bottom, lessThanOrEqualTo(size.height));
+          }
+        });
+      }
+    }
+
+    test('the rule on its own: the line when there is room, else 24 under the copy', () {
+      expect(continueTop(copyBottom: 400, line: 448, textInset: 12, gap: 24), 448);
+      expect(continueTop(copyBottom: 436, line: 448, textInset: 12, gap: 24), 448);
+      expect(continueTop(copyBottom: 437, line: 448, textInset: 12, gap: 24), 449);
+      expect(continueTop(copyBottom: 500, line: 448, textInset: 12, gap: 24), 512);
+    });
+
+    testWidgets("112's four lines at 1.235 on the 13 Pro no longer touch Continue", (tester) async {
+      tester.view.physicalSize = const Size(390 * 2, 844 * 2);
+      tester.view.devicePixelRatio = 2;
+      tester.view.padding = const FakeViewPadding(top: 47 * 2);
+      addTearDown(tester.view.reset);
+      const four = [
+        "Tap Tasks above the dial to pick what you're working on.",
+        "A friend's day is one card now: swipe through it.",
+        'See how many friends are in a session too. Turn yours off in More.',
+        'Tap a day on your calendar for a simpler view of it.',
+      ];
+      await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.235)),
+            child: child!,
+          ),
+          home: FirstRunScreen(view: const FirstRunView.whatsNew(four), onContinue: () {}),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final end = tester.getRect(find.text(four.last)).bottom;
+      expect(tester.getRect(find.text('Continue')).top - end, greaterThanOrEqualTo(24 - 0.5));
     });
 
     testWidgets("Continue stands on the line of Home's Pause and Stop", (tester) async {

@@ -174,6 +174,11 @@ void main() {
       expect(backend.notices, [['a', 'b']]);
       expect(backend.covers, hasLength(1));
       expect(backend.tagged.single, ['t_0', 't_1', 't_999']);
+      // The milestone's link goes on its collage; its photos are tagged
+      // shared, linked to nothing, so a photo's own post is never
+      // overwritten by a milestone it was gathered into.
+      expect(backend.coverPosts, ['post-1']);
+      expect(backend.taggedPosts, [null]);
       expect(store.jobs, isEmpty);
       expect(shot.existsSync(), isFalse, reason: 'the local copy goes when the job is done');
       expect(jobDir('post-1').existsSync(), isFalse, reason: 'and so does the folder');
@@ -205,6 +210,10 @@ void main() {
       expect(doc['bandSeconds'], 7200);
       expect(doc['sessionSeconds'], 3600);
       expect(doc.containsKey('coverUrl'), isFalse);
+      // A session post is its photo: the photo is linked to it.
+      expect(backend.tagged.single, ['t_999']);
+      expect(backend.taggedPosts, ['post-1']);
+      expect(backend.coverPosts, isEmpty);
     });
 
     test('the bytes are counted as they go, over the whole of them', () async {

@@ -118,14 +118,38 @@ class PhotosRepository {
   /// the whole tag is one round trip and one failure mode; a doc that has since
   /// been deleted fails the batch, and the caller swallows that (see
   /// [tagShared]).
-  Future<void> markShared(Iterable<String> ids) async {
+  ///
+  /// With [postId] — a photo shared as its own session post — the post's
+  /// id goes beside it, so the photo can be opened as that post later.
+  Future<void> markShared(Iterable<String> ids, {String? postId}) async {
     if (ids.isEmpty) return;
     final when = DateTime.now().microsecondsSinceEpoch;
     final batch = db.batch();
     for (final id in ids) {
-      batch.update(_col.doc(id), {'sharedAt': when});
+      batch.update(_col.doc(id), {'sharedAt': when, 'postId': ?postId});
     }
     await batch.commit();
+  }
+
+  /// Link a photo shared before the link existed to its post, found by
+  /// the one-time backfill. Writes [sharedAt] only where the photo has
+  /// no shared record of its own.
+  Future<void> linkPost(String id, {required String postId, int? sharedAt}) =>
+      _col.doc(id).update({'postId': postId, 'sharedAt': ?sharedAt});
+
+  /// The post a photo was linked to has gone: the photo is not shared any
+  /// more. Both fields go, so it does not read as shared-but-unlinked.
+  Future<void> clearPostLink(String id) => _col
+      .doc(id)
+      .update({'postId': FieldValue.delete(), 'sharedAt': FieldValue.delete()});
+
+  /// Every photo, newest first: what "Your work" lays out. The same
+  /// single-field `timestamp` index as [photosRecentFrom].
+  Future<List<Photo>> allPhotosFrom({Source source = Source.serverAndCache}) async {
+    final snap = await _col
+        .orderBy('timestamp', descending: true)
+        .get(GetOptions(source: source));
+    return [for (final d in snap.docs) Photo.fromMap(d.data())];
   }
 
   /// Remove a photo entirely — both the Firestore doc and its Storage binary.

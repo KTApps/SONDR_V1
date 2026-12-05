@@ -69,6 +69,7 @@ class BlurItem {
     required this.onTap,
     this.quiet = false,
     this.detail,
+    this.weight,
   });
 
   final String label;
@@ -83,6 +84,11 @@ class BlurItem {
   /// moving around it — Sign out, Delete account — so the list's ordinary
   /// white stays the colour of an ordinary choice.
   final bool quiet;
+
+  /// The label's weight, where a list marks one answer as the current
+  /// choice — bold for it, regular for the rest. Null keeps the habit
+  /// name's own weight.
+  final FontWeight? weight;
 }
 
 /// What one frosted view shows.
@@ -483,7 +489,7 @@ class BlurAnswer extends StatelessWidget {
 
     final style = theme.textTheme.displayMedium?.copyWith(
       fontSize: kBlurItemSize * scale,
-      fontWeight: FontWeight.w600,
+      fontWeight: item.weight ?? FontWeight.w600,
       color: item.quiet ? tokens.textTertiary : tokens.textPrimary,
     );
 

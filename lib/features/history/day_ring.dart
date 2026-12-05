@@ -20,6 +20,11 @@ class CalendarDayRing extends StatelessWidget {
     required this.habitStates,
     required this.photos,
     this.selectedTaskIndex,
+    this.onlyTaskIndex,
+    this.onlyColor,
+    this.outerSolid,
+    this.innerSolid,
+    this.dateColor,
   });
 
   /// The calendar's cell size, which the stroke is drawn against.
@@ -32,6 +37,17 @@ class CalendarDayRing extends StatelessWidget {
   final List<bool> habitStates;
   final List<Photo> photos;
   final int? selectedTaskIndex;
+
+  /// The calendar's filter: see [SegmentedDial.onlyTaskIndex],
+  /// [SegmentedDial.outerSolid] and [SegmentedDial.innerSolid].
+  final int? onlyTaskIndex;
+  final Color? onlyColor;
+  final Color? outerSolid;
+  final Color? innerSolid;
+
+  /// The date's colour on a cell without a photo, in place of the
+  /// today/other-day rule — a day the filter picks out is textPrimary.
+  final Color? dateColor;
 
   @override
   Widget build(BuildContext context) {
@@ -47,6 +63,10 @@ class CalendarDayRing extends StatelessWidget {
       stroke: 5 * k, // a touch thinner than the proportional ~6
       taskTodaySeconds: segments,
       selectedTaskIndex: selectedTaskIndex,
+      onlyTaskIndex: onlyTaskIndex,
+      onlyColor: onlyColor ?? kDialFilled,
+      outerSolid: outerSolid,
+      innerSolid: innerSolid,
       habitStates: habitStates,
       fill: hasPhoto ? _PhotoFill(url: hero.photoUrl) : null,
       center: Text(
@@ -57,7 +77,8 @@ class CalendarDayRing extends StatelessWidget {
           fontWeight: FontWeight.w700,
           color: hasPhoto
               ? Colors.white
-              : (isToday ? tokens.textPrimary : tokens.textSecondary),
+              : (dateColor ??
+                    (isToday ? tokens.textPrimary : tokens.textSecondary)),
           // Kept legible over the tinted photo.
           shadows: hasPhoto
               ? const [Shadow(color: Color(0xCC000000), blurRadius: 3)]

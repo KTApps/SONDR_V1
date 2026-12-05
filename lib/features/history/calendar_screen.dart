@@ -8,6 +8,8 @@ import '../photos/models/photo.dart';
 import '../photos/photos_repository.dart';
 import '../tasks/models/task.dart';
 import '../tasks/tasks_providers.dart';
+import '../../core/theme/greyscale_tokens.dart';
+import 'calendar_filter.dart';
 import 'day_detail_sheet.dart';
 import 'day_ring.dart';
 
@@ -17,16 +19,30 @@ import 'day_ring.dart';
 /// earliest month that has any recorded data. Each day is a segmented mini ring
 /// of that day's task split + habits; tap a day for its detail. Future days in
 /// the current month are dimmed and inert.
-class CalendarScreen extends ConsumerWidget {
+///
+/// The control at the top right narrows it to one task's days or one
+/// habit's. The filter lives here, so leaving the calendar resets it.
+class CalendarScreen extends ConsumerStatefulWidget {
   const CalendarScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<CalendarScreen> createState() => _CalendarScreenState();
+}
+
+class _CalendarScreenState extends ConsumerState<CalendarScreen> {
+  CalendarFilter? _filter;
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final tokens = GreyscaleTokens.of(context);
     final tasks = ref.watch(tasksProvider).value ?? const <Task>[];
     final habits = ref.watch(habitsProvider).value;
 
     final months = _monthsToShow(tasks, habits);
+    final name = filterName(_filter, tasks, habits);
+    // A task or habit that has gone is no filter at all.
+    final filter = name == null ? null : _filter;
 
     return Scaffold(
       appBar: AppBar(
@@ -46,6 +62,19 @@ class CalendarScreen extends ConsumerWidget {
           icon: const Icon(Icons.arrow_back_ios_new, size: 20),
           onPressed: () => Navigator.of(context).maybePop(),
         ),
+        actions: [
+          CalendarFilterControl(
+            name: name,
+            onTap: () => showCalendarFilterSheet(
+              context,
+              ref,
+              current: filter,
+              onChanged: (f) {
+                if (mounted) setState(() => _filter = f);
+              },
+            ),
+          ),
+        ],
       ),
       body: SafeArea(
         top: false,
@@ -64,20 +93,67 @@ class CalendarScreen extends ConsumerWidget {
                   // (x=12 via the ListView inset), Bold 20.
                   Padding(
                     padding: const EdgeInsets.fromLTRB(0, 8, 0, 12),
-                    child: Text(
-                      '${DayKey.monthName(month.month)} ${month.year}',
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                      ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Text(
+                          '${DayKey.monthName(month.month)} ${month.year}',
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        // The summary, right, on the title's baseline. The
+                        // list's inset is 12; 4 more puts it at 16.
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: AnimatedSwitcher(
+                              duration: kCalendarFilterFade,
+                              layoutBuilder: (current, previous) => Stack(
+                                alignment: Alignment.centerRight,
+                                children: [...previous, ?current],
+                              ),
+                              child: _summary(
+                                monthSummary(filter, month, tasks, habits),
+                                theme,
+                                tokens,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  _MonthGrid(month: month, tasks: tasks, habits: habits),
+                  _MonthGrid(
+                    month: month,
+                    tasks: tasks,
+                    habits: habits,
+                    filter: filter,
+                  ),
                 ],
               ),
             );
           },
         ),
+      ),
+    );
+  }
+
+  Widget _summary(String? text, ThemeData theme, GreyscaleTokens tokens) {
+    // Kept as a line even when empty, so nothing moves when one appears.
+    return Text(
+      text ?? '',
+      key: ValueKey('month-summary-${text ?? ''}'),
+      textAlign: TextAlign.right,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: theme.textTheme.labelMedium?.copyWith(
+        fontSize: 12,
+        fontWeight: FontWeight.w700,
+        color: tokens.textSecondary,
       ),
     );
   }
@@ -131,11 +207,13 @@ class _MonthGrid extends ConsumerWidget {
     required this.month,
     required this.tasks,
     required this.habits,
+    this.filter,
   });
 
   final DateTime month;
   final List<Task> tasks;
   final HabitsState? habits;
+  final CalendarFilter? filter;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -164,22 +242,57 @@ class _MonthGrid extends ConsumerWidget {
       ];
 
       final dayPhotos = byDay[key] ?? const <Photo>[];
+      final f = filter;
+      final picked = f != null && filterPicksDay(f, key, tasks, habits);
+      final taskIndex = f != null && f.isTask
+          ? tasks.indexWhere((t) => t.id == f.id)
+          : -1;
+      final habitDone = f != null && !f.isTask && picked;
+      final tokens = GreyscaleTokens.of(context);
       final dial = CalendarDayRing(
+        key: ValueKey('calendar-ring-$key'),
         size: 49,
         day: day,
         isToday: isToday,
         segments: segments,
         habitStates: habitStates,
-        photos: dayPhotos,
+        photos: filterPhotos(f, dayPhotos),
+        onlyTaskIndex: f != null && f.isTask ? taskIndex : null,
+        onlyColor: kCalendarFilterFill,
+        // A task filter leaves the habits as the empty track; a habit
+        // filter leaves the tasks so, and fills the habits on a day the
+        // habit was done.
+        innerSolid: f == null
+            ? null
+            : (habitDone ? kCalendarFilterFill : kDialEmpty),
+        outerSolid: f != null && !f.isTask ? kDialEmpty : null,
+        dateColor: picked ? tokens.textPrimary : null,
       );
 
+      final dimmed = isFuture || (f != null && !picked);
       cells.add(
-        Opacity(
-          opacity: isFuture ? 0.28 : 1,
+        AnimatedOpacity(
+          key: ValueKey('calendar-cell-$key'),
+          duration: kCalendarFilterFade,
+          opacity: dimmed ? kCalendarDimmed : 1,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: isFuture ? null : () => showDayDetailSheet(context, key),
-            child: Center(child: dial),
+            onTap: isFuture
+                ? null
+                : () => showDayDetailSheet(
+                    context,
+                    key,
+                    focusTaskId: f != null && f.isTask ? f.id : null,
+                  ),
+            child: Center(
+              child: AnimatedSwitcher(
+                duration: kCalendarFilterFade,
+                child: KeyedSubtree(
+                  key: ValueKey(f),
+                  child: dial,
+                ),
+              ),
+            ),
           ),
         ),
       );

@@ -24,9 +24,15 @@ class SessionCard extends StatelessWidget {
     super.key,
     required this.post,
     this.preview = false,
+    this.actions = true,
   });
 
   final SessionPost post;
+
+  /// Like and Comments, on the actions' line. Off on "Your work", which
+  /// shows a post of mine with no like button and no counts: the line
+  /// keeps its height, so the card is the same picture.
+  final bool actions;
 
   /// The review before a share: the handle and the actions are drawn as
   /// they will be but do nothing.
@@ -89,7 +95,7 @@ class SessionCard extends StatelessWidget {
               bottom: kPostCardBottom - PostInteractions.verticalPad,
               child: AbsorbPointer(
                 absorbing: preview,
-                child: _Bottom(post: post, ring: ring, onPhoto: onPhoto),
+                child: _Bottom(post: post, ring: ring, onPhoto: onPhoto, actions: actions),
               ),
             ),
           ],
@@ -116,11 +122,17 @@ MiniRingData? sessionRing(SessionPost post) {
 /// The task and its length, the caption, and the actions at the left with
 /// the small ring at the right, on the words' baseline.
 class _Bottom extends StatelessWidget {
-  const _Bottom({required this.post, required this.ring, required this.onPhoto});
+  const _Bottom({
+    required this.post,
+    required this.ring,
+    required this.onPhoto,
+    required this.actions,
+  });
 
   final SessionPost post;
   final MiniRingData? ring;
   final bool onPhoto;
+  final bool actions;
 
   @override
   Widget build(BuildContext context) {
@@ -146,7 +158,13 @@ class _Bottom extends StatelessWidget {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            PostInteractions(post: post, onPhoto: true),
+            Visibility(
+              visible: actions,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              child: PostInteractions(post: post, onPhoto: true),
+            ),
             const Spacer(),
             if (ring != null)
               IgnorePointer(

@@ -13,15 +13,16 @@ const Map<int, List<String>> kWhatsNewNotes = {
   // The build family testers move to from 107; 111 went to internal
   // testing only, so its notes are folded in here.
   114: [
-    "Tap Tasks above the dial to pick what you're working on.",
-    "A friend's day is one card now: swipe through it.",
-    'See how many friends are in a session too. Turn yours off in More.',
-    'On your calendar, tap a day for a simpler view, or choose a task to see its days.',
+    'Tap Tasks above the dial to choose your task.',
+    "A friend's day is one card now. Swipe through it.",
+    'See how many friends are in a session. Turn yours off in More.',
+    'Tap a day on your calendar, or choose a task to see its days.',
+    'Your milestones and photos are one page now, with what friends said.',
   ],
 };
 
 /// The most lines "What's new" shows, however many builds were skipped.
-const int kWhatsNewMaxLines = 4;
+const int kWhatsNewMaxLines = 5;
 
 const String kOnboardingTitle = 'sondr';
 const String kWhatsNewTitle = "What's new";

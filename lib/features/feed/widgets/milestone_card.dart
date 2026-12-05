@@ -43,9 +43,14 @@ class MilestoneCard extends ConsumerStatefulWidget {
     required this.post,
     this.preview = false,
     this.onHidePage,
+    this.actions = true,
   });
 
   final MilestonePost post;
+
+  /// Like and Comments, and a hold on a photo page. Off on "Your work":
+  /// no like button, no counts, and a hold there does nothing.
+  final bool actions;
 
   /// Test seam: what deleting a photo's page does. Defaults to
   /// [PostsRepository.hidePhotoPage].
@@ -222,6 +227,7 @@ class _MilestoneCardState extends ConsumerState<MilestoneCard>
                       post: post,
                       page: page,
                       hint: hint,
+                      actions: widget.actions,
                     ),
                   ),
                 ),
@@ -243,7 +249,9 @@ class _MilestoneCardState extends ConsumerState<MilestoneCard>
   }
 
   bool _ownPhotoPage(MilestonePage page) {
-    if (widget.preview || page.kind != MilestonePageKind.photo) return false;
+    if (widget.preview || !widget.actions || page.kind != MilestonePageKind.photo) {
+      return false;
+    }
     final uid = ref.watch(currentUidProvider);
     return uid != null && uid == widget.post.authorUid;
   }
@@ -354,11 +362,13 @@ class _Bottom extends StatelessWidget {
     required this.post,
     required this.page,
     required this.hint,
+    required this.actions,
   });
 
   final MilestonePost post;
   final MilestonePage page;
   final bool hint;
+  final bool actions;
 
   @override
   Widget build(BuildContext context) {
@@ -394,7 +404,13 @@ class _Bottom extends StatelessWidget {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            PostInteractions(post: post, onPhoto: true),
+            Visibility(
+              visible: actions,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              child: PostInteractions(post: post, onPhoto: true),
+            ),
             const Spacer(),
             if (session != null)
               IgnorePointer(

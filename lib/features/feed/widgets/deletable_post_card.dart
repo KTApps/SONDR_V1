@@ -1,14 +1,11 @@
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/backend.dart';
 import '../../reports/report.dart';
 import '../../../core/debug_tools.dart';
-import '../../../core/theme/spacing.dart';
-import '../../../shared/blur_sheet.dart';
-import '../../../shared/sondr_error.dart';
+import '../../../shared/hold_to_delete.dart';
 import '../../reports/report_flow.dart';
 import '../models/post.dart';
 import '../share_progress.dart';
@@ -59,40 +56,14 @@ class _DeletablePostCardState extends ConsumerState<DeletablePostCard> {
       "logged time stay. This can't be undone.";
 
   /// Ask, and stay open to say so if it does not work. The line clears
-  /// the moment they try again.
-  Future<void> _confirmDelete() async {
-    String? failure;
-    await showBlurSheet(context, (handle) {
-      BlurView question() => BlurView(
-        title: kDeletePostTitle,
-        explanation: kDeletePostBody,
-        // Above the answers, in the app's one error style.
-        body: failure == null
-            ? null
-            : Padding(
-                padding: const EdgeInsets.only(bottom: kSpacingBase),
-                child: SondrError(failure!, textAlign: TextAlign.center),
-              ),
-        items: [
-          BlurItem(
-            label: 'Delete',
-            onTap: () async {
-              failure = null;
-              if (mounted) handle.show(question());
-              final said = await _delete();
-              if (said == null) {
-                handle.close();
-                return;
-              }
-              failure = said;
-              if (mounted) handle.show(question());
-            },
-          ),
-        ],
-      );
-      return question();
-    });
-  }
+  /// the moment they try again. The shared question every hold-to-delete
+  /// asks: see [askToDelete].
+  Future<void> _confirmDelete() => askToDelete(
+    context,
+    title: kDeletePostTitle,
+    body: kDeletePostBody,
+    delete: _delete,
+  );
 
   /// Deletes, and returns the line to show when it did not work.
   Future<String?> _delete() async {
@@ -129,24 +100,13 @@ class _DeletablePostCardState extends ConsumerState<DeletablePostCard> {
     final uid = ref.watch(currentUidProvider);
     _own = uid != null && widget.post.authorUid == uid;
 
-    return GestureDetector(
-      // Opaque so the long-press is caught across the whole card, including
-      // any transparent regions; the card's own taps (like/comment) still
-      // win.
-      behavior: HitTestBehavior.opaque,
-      // Every post answers a long-press; what it asks depends on whose it
-      // is. The question is the frosted view the whole app asks on now,
-      // not a panel over the card: a card-sized overlay could not hold a
-      // sentence without overflowing a slim session card, and the answer
-      // to "delete this?" belongs nowhere near the thing it is about.
-      onLongPress: _busy || uid == null
-          ? null
-          : () {
-              // Felt as the press is recognised, before the sheet moves:
-              // a menu is opening.
-              HapticFeedback.mediumImpact();
-              (_own ? _confirmDelete : _report)();
-            },
+    // Every post answers a hold; what it asks depends on whose it is. The
+    // question is the frosted view the whole app asks on now, not a panel
+    // over the card: a card-sized overlay could not hold a sentence without
+    // overflowing a slim session card, and the answer to "delete this?"
+    // belongs nowhere near the thing it is about.
+    return HoldToAsk(
+      onHold: _busy || uid == null ? null : (_own ? _confirmDelete : _report),
       child: widget.child,
     );
   }

@@ -9,6 +9,7 @@ import '../photos/photos_repository.dart';
 import '../tasks/models/task.dart';
 import '../tasks/tasks_providers.dart';
 import '../../core/theme/greyscale_tokens.dart';
+import '../../shared/back_chevron.dart';
 import 'calendar_filter.dart';
 import 'day_detail_sheet.dart';
 import 'day_ring.dart';
@@ -45,23 +46,8 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     final filter = name == null ? null : _filter;
 
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        toolbarHeight: 52,
-        iconTheme: const IconThemeData(size: 20),
-        // Explicit left-aligned back chevron, visually flush with the grid
-        // content edge / month label (x=12). Left pad 10 accounts for the
-        // glyph's internal whitespace so the visible arrow sits under the "J".
-        leadingWidth: 44, // 22 pad + 20 icon + 2 slack
-        leading: IconButton(
-          padding: const EdgeInsets.only(left: 22),
-          alignment: Alignment.centerLeft,
-          constraints: const BoxConstraints(),
-          icon: const Icon(Icons.arrow_back_ios_new, size: 20),
-          onPressed: () => Navigator.of(context).maybePop(),
-        ),
+      appBar: sondrBackBar(
+        context,
         actions: [
           CalendarFilterControl(
             name: name,

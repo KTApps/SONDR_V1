@@ -67,6 +67,9 @@ class SondrAction extends StatelessWidget {
   /// canvas.
   static const double _verticalPad = 12;
 
+  /// [_verticalPad], for a layout that places an action by its word.
+  static const double verticalPad = _verticalPad;
+
   /// How tall an action of [fontSize] stands in [context] — its label at
   /// the user's text size plus the tap padding either side. For a layout
   /// that has to make room for the action before it is laid out: the

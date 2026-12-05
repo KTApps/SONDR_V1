@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'collages_repository.dart';
 import 'photos_repository.dart';
+import 'your_work.dart';
 
 /// Tell every surface that shows a photo that the photos have changed.
 ///
@@ -37,4 +38,6 @@ void _invalidateAll(void Function(dynamic) invalidate) {
   invalidate(photosForDayProvider);
   invalidate(photosForMonthProvider);
   invalidate(earliestPhotoMonthProvider);
+  // "Your work".
+  invalidate(workDataProvider);
 }

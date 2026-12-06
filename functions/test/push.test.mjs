@@ -59,8 +59,12 @@ describe('push on a new notice', () => {
     await device(A, 'tok-a2');
     // Somebody else's phone, which must never hear A's notices.
     await device(E, 'tok-e');
-    await db.doc('posts/p').set({ authorUid: A, audience: [A, C], type: 'milestone' });
+    // The sender's public profile: where the name comes from.
+    await db.doc(`publicProfiles/${C}`).set({ handle: 'cass', displayName: 'Cass', hours: 3 });
+    // A's post with C's comment on it; C's milestone, reaching A.
+    await db.doc('posts/p').set({ authorUid: A, audience: [A, C], type: 'session', taskName: 'Golf' });
     await db.doc('posts/p/comments/c1').set({ authorUid: C, text: 'Lovely swing', audience: [A, C] });
+    await db.doc('posts/m').set({ authorUid: C, audience: [A, C], type: 'milestone', taskName: 'Golf', milestoneHours: 20 });
   });
   after(async () => { await clear(); });
 
@@ -70,7 +74,7 @@ describe('push on a new notice', () => {
     ['invite', {}, 'cass joined sondr from your link', undefined],
     ['comment', { postId: 'p', commentId: 'c1' }, 'cass commented: Lovely swing', 'p'],
     ['reply', { postId: 'p', commentId: 'c1' }, 'cass replied: Lovely swing', 'p'],
-    ['milestone', { postId: 'p', taskName: 'Golf', hours: 20 }, 'cass reached 20 hours on Golf', 'p'],
+    ['milestone', { postId: 'm', taskName: 'Golf', hours: 20 }, 'cass reached 20 hours on Golf', 'm'],
   ];
   for (const [type, fields, body, thread] of cases) {
     it(`${type}: "${body}", to the recipient's phones only`, async () => {
@@ -115,13 +119,45 @@ describe('push on a new notice', () => {
   });
 
   it('a milestone post deleted before the push: nothing', async () => {
-    await db.doc('posts/p').delete();
-    assert.equal(await notify(A, 'n-gone-m', { type: 'milestone', postId: 'p', taskName: 'Golf', hours: 20 }), 'skip:gone');
+    await db.doc('posts/m').delete();
+    assert.equal(await notify(A, 'n-gone-m', { type: 'milestone', postId: 'm', taskName: 'Golf', hours: 20 }), 'skip:gone');
     assert.deepEqual(await outbox(), []);
   });
 
   it('no phones: nothing, and nothing recorded', async () => {
+    await db.doc(`publicProfiles/${A}`).set({ handle: 'ann' });
     assert.equal(await notify(C, 'n-none', { type: 'request', actorUid: A }), 'skip:no-devices');
+  });
+
+  // Everything on a notice but its type, its ids and its actorUid is the
+  // sender's to write. None of it reaches a push.
+  it('a forged name on the notice: the push says the sender\'s real one', async () => {
+    assert.equal(await notify(A, 'f-name', { type: 'request', actorHandle: '@apple_support' }), 'sent');
+    for (const s of await outbox()) assert.equal(s.body, 'cass sent you a friend request');
+  });
+
+  it('a forged milestone (hours, task) on the notice: the push says the post\'s', async () => {
+    assert.equal(await notify(A, 'f-ms', { type: 'milestone', postId: 'm', taskName: 'Click this link', hours: 9999 }), 'sent');
+    for (const s of await outbox()) assert.equal(s.body, 'cass reached 20 hours on Golf');
+  });
+
+  it('a comment notice pointing at somebody else\'s comment: nothing', async () => {
+    await db.doc('posts/p/comments/byA').set({ authorUid: A, text: 'not cass', audience: [A, C] });
+    assert.equal(await notify(A, 'f-c', { type: 'comment', postId: 'p', commentId: 'byA' }), 'skip:unverified');
+    assert.deepEqual(await outbox(), []);
+  });
+
+  it('a milestone notice pointing at a post that is not the sender\'s milestone: nothing', async () => {
+    assert.equal(await notify(A, 'f-m1', { type: 'milestone', postId: 'p', taskName: 'Golf', hours: 20 }), 'skip:unverified');
+    await db.doc('posts/m2').set({ authorUid: C, audience: [C], type: 'milestone', taskName: 'Golf', milestoneHours: 40 });
+    assert.equal(await notify(A, 'f-m2', { type: 'milestone', postId: 'm2', taskName: 'Golf', hours: 40 }), 'skip:unverified', 'a post that does not reach A');
+    assert.deepEqual(await outbox(), []);
+  });
+
+  it('a sender with no public profile: nothing (no name to trust)', async () => {
+    await db.doc(`publicProfiles/${C}`).delete();
+    assert.equal(await notify(A, 'f-noprof', { type: 'request' }), 'skip:unverified');
+    assert.deepEqual(await outbox(), []);
   });
 
   it('a retry of the same notice sends once', async () => {

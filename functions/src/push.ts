@@ -14,6 +14,12 @@ import type { Firestore } from "firebase-admin/firestore";
 export const PUSHED = ["request", "accepted", "invite", "comment", "reply", "milestone"] as const;
 export type PushedType = (typeof PUSHED)[number];
 
+/**
+ * A notice as stored. Only its type, its ids and actorUid are used: the
+ * rules tie actorUid to the writer, and the ids are checked against what
+ * they name. actorHandle, taskName and hours are the sender's own words
+ * and never reach a push (see [Facts]).
+ */
 export interface Notice {
   type?: string;
   actorUid?: string;
@@ -43,15 +49,31 @@ export interface PushSender {
   send(recipientUid: string, tokens: string[], message: PushMessage): Promise<SendResult[]>;
 }
 
-/** The name as the app's notices show it: the handle, without "@". */
-export function nameOf(notice: Notice): string {
-  const h = (notice.actorHandle ?? "").trim();
+/**
+ * What a push says, every word of it read by the function itself — never
+ * a name, a text or a figure off the notice, which its sender wrote:
+ *
+ *  - the name, from the sender's public profile, found by the notice's
+ *    actorUid (the rules insist it is the writer's own uid);
+ *  - a comment's or reply's text, from the comment;
+ *  - a milestone's hours and task, from the post.
+ */
+export interface Facts {
+  name: string;
+  text?: string;
+  hours?: number;
+  taskName?: string;
+}
+
+/** A handle as the app shows it: without "@". */
+export function bare(handle: string): string {
+  const h = handle.trim();
   return h.startsWith("@") ? h.slice(1) : h;
 }
 
 /** The words. Full text: iOS truncates. Never "session". */
-export function bodyOf(type: PushedType, notice: Notice, text?: string): string {
-  const name = nameOf(notice);
+export function bodyOf(type: PushedType, facts: Facts): string {
+  const { name, text } = facts;
   switch (type) {
     case "request":
       return `${name} sent you a friend request`;
@@ -64,7 +86,7 @@ export function bodyOf(type: PushedType, notice: Notice, text?: string): string 
     case "reply":
       return `${name} replied: ${text ?? ""}`;
     case "milestone":
-      return `${name} reached ${notice.hours ?? 0} hours on ${notice.taskName ?? ""}`;
+      return `${name} reached ${facts.hours ?? 0} hours on ${facts.taskName ?? ""}`;
   }
 }
 
@@ -74,6 +96,7 @@ export type Outcome =
   | "skip:type"
   | "skip:off"
   | "skip:gone"
+  | "skip:unverified"
   | "skip:duplicate"
   | "skip:no-devices";
 
@@ -82,6 +105,10 @@ export type Outcome =
  * anything is sent, and a second delivery of the same event finds it and
  * stops — a retry never sends twice (it may, at worst, send none).
  */
+function reaches(audience: unknown, uid: string): boolean {
+  return Array.isArray(audience) && audience.includes(uid);
+}
+
 export async function handleNotice(
   db: Firestore,
   sender: PushSender,
@@ -95,17 +122,35 @@ export async function handleNotice(
   const settings = await db.doc(`users/${recipientUid}/meta/settings`).get();
   if (settings.get("pushEnabled") === false) return "skip:off";
 
-  // Just before sending: what it is about must still be there.
-  let text: string | undefined;
+  // Who sent it, by the uid the rules tied to the writer.
+  const actor = notice.actorUid;
+  if (!actor) return "skip:unverified";
+  const profile = await db.doc(`publicProfiles/${actor}`).get();
+  const name = bare(String(profile.get("handle") ?? "")) || String(profile.get("displayName") ?? "").trim();
+  if (!name) return "skip:unverified";
+  const facts: Facts = { name };
+
+  // Just before sending: what it is about must still be there — and be
+  // what the notice says it is: the sender's own comment or post, on a
+  // post that reaches the recipient.
   if (type === "comment" || type === "reply") {
     if (!notice.postId || !notice.commentId) return "skip:gone";
-    const comment = await db.doc(`posts/${notice.postId}/comments/${notice.commentId}`).get();
-    if (!comment.exists) return "skip:gone";
-    text = String(comment.get("text") ?? "");
+    const [post, comment] = await Promise.all([
+      db.doc(`posts/${notice.postId}`).get(),
+      db.doc(`posts/${notice.postId}/comments/${notice.commentId}`).get(),
+    ]);
+    if (!post.exists || !comment.exists) return "skip:gone";
+    if (comment.get("authorUid") !== actor) return "skip:unverified";
+    if (!reaches(post.get("audience"), recipientUid)) return "skip:unverified";
+    facts.text = String(comment.get("text") ?? "");
   } else if (type === "milestone") {
     if (!notice.postId) return "skip:gone";
     const post = await db.doc(`posts/${notice.postId}`).get();
     if (!post.exists) return "skip:gone";
+    if (post.get("authorUid") !== actor || post.get("type") !== "milestone") return "skip:unverified";
+    if (!reaches(post.get("audience"), recipientUid)) return "skip:unverified";
+    facts.hours = Number(post.get("milestoneHours") ?? 0);
+    facts.taskName = String(post.get("taskName") ?? "");
   }
 
   const devices = await db.collection(`users/${recipientUid}/devices`).get();
@@ -124,7 +169,7 @@ export async function handleNotice(
   if (notice.actorUid) data.fromUid = notice.actorUid;
   const results = await sender.send(recipientUid, tokens, {
     title: "sondr",
-    body: bodyOf(type, notice, text),
+    body: bodyOf(type, facts),
     data,
     threadId: notice.postId,
   });

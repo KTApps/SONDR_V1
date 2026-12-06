@@ -24,6 +24,7 @@ const List<String> kUserSubcollections = [
   'likes',
   'hidden',
   'sessions',
+  'devices',
 ];
 
 /// The Storage prefixes an account owns, under which every object of theirs

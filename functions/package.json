@@ -1,0 +1,20 @@
+{
+  "name": "sondr-functions",
+  "private": true,
+  "description": "Push notifications for sondr: one trigger on a new notice.",
+  "main": "lib/index.js",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test test/push.test.mjs"
+  },
+  "dependencies": {
+    "firebase-admin": "13.10.0",
+    "firebase-functions": "6.6.0"
+  },
+  "devDependencies": {
+    "typescript": "5.6.3"
+  }
+}

@@ -102,7 +102,12 @@ class BlurView {
     this.footer,
     this.pinned,
     this.fixed = false,
+    this.showExit = true,
   });
+
+  /// The exit at the foot. Off for a question whose own answers include
+  /// the way out — "Not now" — so it is not offered twice.
+  final bool showExit;
 
   /// On Home's title line, in Home's title type.
   final String? title;
@@ -454,6 +459,7 @@ class _ViewBody extends StatelessWidget {
               builder: (context) => view.pinned!(context, _titleBottom(context, view, scale)),
             ),
           ),
+        if (view.showExit)
         Positioned(
           top: kBlurExitTop * scale,
           left: 0,

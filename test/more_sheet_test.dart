@@ -18,6 +18,10 @@ import 'package:sondr/features/auth/legal_lines.dart';
 import 'package:sondr/features/auth/more_sheet.dart';
 import 'package:sondr/features/debug/debug_panel.dart';
 import 'package:sondr/features/presence/presence_repository.dart';
+import 'package:sondr/features/photos/open_app_settings.dart';
+import 'package:sondr/features/push/push_ask.dart';
+import 'package:sondr/features/push/push_platform.dart';
+import 'package:sondr/features/push/push_settings.dart';
 import 'package:sondr/features/timer/live_activity.dart';
 import 'package:sondr/features/timer/session_clock.dart';
 import 'package:sondr/features/timer/session_store.dart';
@@ -151,6 +155,9 @@ void main() {
     AccountErasure? erasure,
     bool debug = false,
     PresenceBackend? presence,
+    PushPlatform? push,
+    PushBackend? pushBackend,
+    Future<void> Function()? settings,
   }) async {
     auth = _Auth(user);
     useReferenceViewport(tester);
@@ -166,6 +173,9 @@ void main() {
             accountCascadeProvider.overrideWithValue(erasure),
           if (presence != null)
             presenceBackendProvider.overrideWithValue(presence),
+          if (push != null) pushPlatformProvider.overrideWithValue(push),
+          if (pushBackend != null) pushBackendProvider.overrideWithValue(pushBackend),
+          if (settings != null) appSettingsOpenerProvider.overrideWithValue(settings),
         ],
         child: MaterialApp(
           theme: AppTheme.dark(),
@@ -268,6 +278,8 @@ void main() {
         'Terms',
         'Camera access',
         'Session status · On',
+        // Never asked: Off until iOS has said yes.
+        'Notifications · Off',
         'How sondr works',
         'Sign out',
         'Delete account',
@@ -373,6 +385,97 @@ void main() {
       expect(pages.opened.length, 3);
     });
 
+    group('Notifications', () {
+      Finder labelled(String start) => find.descendant(
+        of: find.byType(BlurSheet),
+        matching: find.byWidgetPredicate((w) =>
+            w is Text && (w.data ?? w.textSpan?.toPlainText() ?? '').startsWith(start)),
+      );
+      Finder row() => labelled('Notifications');
+      String rowText(WidgetTester tester) {
+        final text = tester.widget<Text>(row());
+        return text.data ?? text.textSpan!.toPlainText();
+      }
+
+      testWidgets('directly under Session status, in its style', (tester) async {
+        await pump(tester, user: _Account(), presence: _Presence(), push: _PushPlatform(), pushBackend: _PushBackend());
+        await openSheet(tester);
+        final labels = sheetLabels(tester);
+        expect(labels.indexOf('Notifications · Off'), labels.indexOf('Session status · On') + 1);
+        expect(tester.widget<Text>(row()).style, tester.widget<Text>(labelled('Session status')).style);
+      });
+
+      testWidgets('never asked: Off, and a tap is our question in place; "Turn on" asks Apple, and the row says On', (tester) async {
+        final platform = _PushPlatform();
+        final backend = _PushBackend();
+        await pump(tester, user: _Account(), push: platform, pushBackend: backend);
+        await openSheet(tester);
+        expect(rowText(tester), 'Notifications · Off');
+        await tester.tap(row());
+        await tester.pumpAndSettle();
+        expect(find.text(kPushAskTitle), findsOneWidget);
+        expect(platform.requested, 0, reason: 'our question first');
+        await tester.tap(find.text('Turn on'));
+        await tester.pumpAndSettle();
+        expect(platform.requested, 1);
+        expect(backend.enabled, isTrue);
+        expect(rowText(tester), 'Notifications · On');
+      });
+
+      testWidgets('never asked, "Not now": back to the list, still Off', (tester) async {
+        await pump(tester, user: _Account(), push: _PushPlatform(), pushBackend: _PushBackend());
+        await openSheet(tester);
+        await tester.tap(row());
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Not now'));
+        await tester.pumpAndSettle();
+        expect(rowText(tester), 'Notifications · Off');
+      });
+
+      testWidgets('refused in iOS: Off, and a tap opens Settings for sondr', (tester) async {
+        var opened = 0;
+        await pump(
+          tester,
+          user: _Account(),
+          push: _PushPlatform()..current = PushPermission.denied,
+          pushBackend: _PushBackend(),
+          settings: () async => opened++,
+        );
+        await openSheet(tester);
+        expect(rowText(tester), 'Notifications · Off');
+        await tester.tap(row());
+        await tester.pumpAndSettle();
+        expect(opened, 1);
+        expect(find.text(kPushAskTitle), findsNothing);
+      });
+
+      testWidgets('allowed: On; a tap turns pushEnabled off in place, another on', (tester) async {
+        final backend = _PushBackend();
+        await pump(tester, user: _Account(), push: _PushPlatform()..current = PushPermission.authorized, pushBackend: backend);
+        await openSheet(tester);
+        expect(rowText(tester), 'Notifications · On');
+        await tester.tap(row());
+        await tester.pumpAndSettle();
+        expect(backend.enabled, isFalse);
+        expect(rowText(tester), 'Notifications · Off');
+        await tester.tap(row());
+        await tester.pumpAndSettle();
+        expect(backend.enabled, isTrue);
+        expect(rowText(tester), 'Notifications · On');
+      });
+
+      for (final scale in [0.824, 1.0, 1.235]) {
+        testWidgets('at text size $scale the row fits', (tester) async {
+          await pump(tester, user: _Account(), textScale: scale, push: _PushPlatform(), pushBackend: _PushBackend());
+          await openSheet(tester);
+          expect(tester.takeException(), isNull);
+          final r = tester.getRect(row());
+          expect(r.left, greaterThanOrEqualTo(0));
+          expect(r.right, lessThanOrEqualTo(kRefWidth));
+        });
+      }
+    });
+
     group('Session status', () {
       Finder labelled(String start) => find.descendant(
         of: find.byType(BlurSheet),
@@ -445,6 +548,7 @@ void main() {
         MoreChoice.terms,
         MoreChoice.cameraAccess,
         MoreChoice.sessionStatus,
+        MoreChoice.notifications,
         MoreChoice.howItWorks,
         MoreChoice.signOut,
         MoreChoice.deleteAccount,
@@ -456,10 +560,15 @@ void main() {
         MoreChoice.cameraAccess,
         MoreChoice.howItWorks,
       ]);
-      // Nor Session status: a guest has no friends to be seen by.
+      // Nor Session status: a guest has no friends to be seen by. Nor
+      // Notifications: signed out, no pushes.
       expect(
         moreChoicesFor(signedIn: false),
         isNot(contains(MoreChoice.sessionStatus)),
+      );
+      expect(
+        moreChoicesFor(signedIn: false),
+        isNot(contains(MoreChoice.notifications)),
       );
       // A guest is never offered the deletion, whatever the build.
       expect(
@@ -527,6 +636,30 @@ void main() {
       expect(auth.signedOut, 1);
     });
 
+    testWidgets('Sign out takes this phone\'s push token off the account first', (tester) async {
+      final platform = _PushPlatform()
+        ..current = PushPermission.authorized
+        ..tokenValue = 'tok-1';
+      final backend = _PushBackend();
+      await pump(tester, user: _Account(), push: platform, pushBackend: backend);
+      // Held by main() in the app; read here as main does.
+      final c = ProviderScope.containerOf(tester.element(find.byType(AccountBody)));
+      // Started, and left to run, on the test's own clock.
+      c.read(pushRegistrarProvider);
+      await tester.pumpAndSettle();
+      expect(backend.tokens, {'tok-1'});
+      int? signedOutAtRemoval;
+      backend.onRemove = () => signedOutAtRemoval = auth.signedOut;
+      await openSheet(tester);
+      await tester.tap(find.text('Sign out'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(signedOutAtRemoval, 0, reason: 'removed as the account that wrote it');
+      expect(backend.tokens, isEmpty);
+      expect(auth.signedOut, 1);
+    });
+
     testWidgets('Delete account asks the question, under the word', (
       tester,
     ) async {
@@ -585,4 +718,54 @@ void main() {
       expect(kAccountDeleted, 'Your account has been deleted.');
     });
   });
+}
+
+class _PushPlatform implements PushPlatform {
+  PushPermission current = PushPermission.notDetermined;
+  int requested = 0;
+  String? tokenValue;
+  @override
+  Future<PushPermission> permission() async => current;
+  @override
+  Future<PushPermission> request() async {
+    requested++;
+    return current = PushPermission.authorized;
+  }
+
+  @override
+  Future<String?> token() async => tokenValue;
+  @override
+  Stream<String> get tokenRefresh => const Stream.empty();
+  @override
+  Future<PushTap?> initialTap() async => null;
+  @override
+  Stream<PushTap> get taps => const Stream.empty();
+  @override
+  Future<void> showInForeground() async {}
+}
+
+class _PushBackend implements PushBackend {
+  bool? enabled;
+  final StreamController<bool> _changes = StreamController<bool>.broadcast();
+  @override
+  Stream<bool> watchEnabled() async* {
+    yield enabled ?? true;
+    yield* _changes.stream;
+  }
+
+  @override
+  Future<void> setEnabled(bool on) async {
+    enabled = on;
+    _changes.add(on);
+  }
+
+  final Set<String> tokens = {};
+  void Function()? onRemove;
+  @override
+  Future<void> saveToken(String token) async => tokens.add(token);
+  @override
+  Future<void> removeToken(String token) async {
+    onRemove?.call();
+    tokens.remove(token);
+  }
 }

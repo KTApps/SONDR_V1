@@ -2046,6 +2046,8 @@ describe('deleting an account, end to end against the rules', () => {
       // Their own space.
       await setDoc(doc(db, 'users/' + ME + '/meta/profile'), { username: 'ada' });
       await setDoc(doc(db, 'users/' + ME + '/tasks/t1'), { name: 'Golf' });
+      // This phone's push token.
+      await setDoc(doc(db, 'users/' + ME + '/devices/tok-me'), { platform: 'ios', createdAt: 1, updatedAt: 1 });
       await setDoc(doc(db, 'usernames/ada'), { uid: ME });
       await setDoc(doc(db, 'publicProfiles/' + ME), { handle: 'ada', hours: 3 });
       await setDoc(doc(db, 'publicProfiles/' + ME + '/friends/' + FRIEND), { since: 1 });
@@ -2140,7 +2142,7 @@ describe('deleting an account, end to end against the rules', () => {
     await deleteDoc(doc(db, 'presence/' + uid));
     await deleteDoc(doc(db, 'invites/' + uid));
     if (handle) await deleteDoc(doc(db, 'usernames/' + handle));
-    for (const name of ['meta', 'tasks', 'habitDays', 'photos', 'collages', 'likes', 'hidden', 'sessions']) {
+    for (const name of ['meta', 'tasks', 'habitDays', 'photos', 'collages', 'likes', 'hidden', 'sessions', 'devices']) {
       for (const d of (await getDocs(collection(db, 'users/' + uid + '/' + name))).docs) await deleteDoc(d.ref);
     }
     await deleteDoc(doc(db, 'users/' + uid));
@@ -2197,6 +2199,7 @@ describe('deleting an account, end to end against the rules', () => {
       // Theirs, gone.
       for (const path of [
         'users/' + ME, 'users/' + ME + '/meta/profile', 'users/' + ME + '/tasks/t1',
+        'users/' + ME + '/devices/tok-me',
         'usernames/ada', 'publicProfiles/' + ME, 'publicProfiles/' + ME + '/friends/' + FRIEND,
         'publicProfiles/' + FRIEND + '/friends/' + ME, 'friendships/' + pairId(ME, FRIEND),
         'invites/' + ME, 'presence/' + ME, 'posts/mine', 'posts/mine/likes/' + FRIEND, 'posts/mine/comments/theirs',
@@ -2791,5 +2794,47 @@ describe('"Your work": the author reading their own posts and the comments under
     assert.equal(snap.size, 0);
     await assertFails(getDoc(doc(as(D), 'posts/s1')));
     await assertFails(getDocs(query(collection(as(D), 'posts/s1/comments'), orderBy('createdAt'))));
+  });
+});
+
+describe('push: this phone\'s token and the setting, under the owner-only rule as it is', () => {
+  const tok = 'fcm-token:APA91b-abc';
+  beforeEach(async () => { await env.clearFirestore(); });
+
+  it('the owner writes, refreshes, reads and removes their own device token', async () => {
+    const db = as(A);
+    const ref = doc(db, 'users/' + A + '/devices/' + tok);
+    await assertSucceeds(setDoc(ref, { platform: 'ios', createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+    await assertSucceeds(updateDoc(ref, { updatedAt: serverTimestamp() }));
+    await assertSucceeds(getDoc(ref));
+    await assertSucceeds(getDocs(collection(db, 'users/' + A + '/devices')));
+    await assertSucceeds(deleteDoc(ref));
+  });
+
+  it('and their pushEnabled setting, beside showInSession', async () => {
+    const ref = doc(as(A), 'users/' + A + '/meta/settings');
+    await assertSucceeds(setDoc(ref, { showInSession: true }));
+    await assertSucceeds(setDoc(ref, { pushEnabled: false }, { merge: true }));
+  });
+
+  it('nobody else reads, lists, writes or removes them — a friend, a stranger, nobody signed in', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'users/' + A + '/devices/' + tok), { platform: 'ios' });
+      await setDoc(doc(db, 'users/' + A + '/meta/settings'), { pushEnabled: true });
+    });
+    for (const db of [as(C), as(D), env.unauthenticatedContext().firestore()]) {
+      await assertFails(getDoc(doc(db, 'users/' + A + '/devices/' + tok)));
+      await assertFails(getDocs(collection(db, 'users/' + A + '/devices')));
+      await assertFails(setDoc(doc(db, 'users/' + A + '/devices/planted'), { platform: 'ios' }));
+      await assertFails(deleteDoc(doc(db, 'users/' + A + '/devices/' + tok)));
+      await assertFails(setDoc(doc(db, 'users/' + A + '/meta/settings'), { pushEnabled: false }, { merge: true }));
+    }
+  });
+
+  it('the server\'s own records are nobody\'s on the client', async () => {
+    for (const db of [as(A), as(C)]) {
+      await assertFails(getDoc(doc(db, 'pushReceipts/' + A + '_n1')));
+      await assertFails(setDoc(doc(db, 'pushReceipts/' + A + '_n1'), { at: 1 }));
+    }
   });
 });

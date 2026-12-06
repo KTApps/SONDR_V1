@@ -19,6 +19,7 @@ import '../feed/story_builder.dart';
 import '../tasks/models/task.dart';
 import '../tasks/session_log.dart';
 import '../tasks/tasks_providers.dart';
+import '../push/push_ask.dart';
 import '../shell/main_shell.dart';
 import 'capture_crop.dart' show photoRequiredToPost;
 import 'capture_review_screen.dart';
@@ -104,6 +105,7 @@ Future<void> runCaptureFlow(
         if (result.shared) {
           ref.read(selectedTabProvider.notifier).set(1);
           result.trace?.feedShown();
+          ref.read(pushShareSignalProvider.notifier).shared();
         }
         return;
       }
@@ -166,6 +168,7 @@ Future<void> runCaptureFlow(
         // Land on Feed so the fresh post is right there.
         ref.read(selectedTabProvider.notifier).set(1);
         trace?.feedShown();
+        ref.read(pushShareSignalProvider.notifier).shared();
       }
       return;
     }
@@ -216,6 +219,9 @@ Future<bool> sharePhotoLater(
       ),
     ),
   );
+  if (outcome == ReviewOutcome.shared) {
+    ref.read(pushShareSignalProvider.notifier).shared();
+  }
   return outcome == ReviewOutcome.shared;
 }
 
@@ -244,6 +250,7 @@ Future<bool> shareMilestoneLater(
     coverStyles: CoverTextStyles.of(context),
     share: ref.read(isGuestProvider) ? ShareState.guest : ShareState.allowed,
   );
+  if (result.shared) ref.read(pushShareSignalProvider.notifier).shared();
   return result.shared;
 }
 

@@ -13,6 +13,7 @@ import '../../shared/sondr_prompt.dart';
 import '../photos/auto_collage.dart';
 import '../presence/presence_repository.dart';
 import '../presence/presence_writer.dart';
+import '../push/push_settings.dart';
 import '../timer/live_activity.dart';
 import '../timer/session_clock.dart';
 import '../timer/session_store.dart';
@@ -138,8 +139,18 @@ Future<SignOutResult> runSignOut(
 
   // Blank from before the sign-out until the guest's own data is in: no
   // frame of this account is drawn after it.
-  Future<void> signOutNow() =>
-      switchAccount(ref, () => ref.read(authRepositoryProvider).signOut());
+  //
+  // This phone's push token comes off the account first, as the account
+  // that wrote it — every way out, session or not: signed out, no pushes.
+  // Briefly, as the presence record does: offline, it is deleted with the
+  // account or replaced on the next sign-in.
+  Future<void> signOutNow() async {
+    await ref
+        .read(pushRegistrarProvider)
+        .unregister()
+        .timeout(kPresenceSignOutWait, onTimeout: () {});
+    await switchAccount(ref, () => ref.read(authRepositoryProvider).signOut());
+  }
 
   final clock = timer.clock;
   if (clock == null) {

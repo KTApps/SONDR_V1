@@ -13,6 +13,9 @@ import '../debug/debug_panel.dart';
 import '../photos/camera_access.dart';
 import '../photos/open_app_settings.dart';
 import '../presence/presence_repository.dart';
+import '../push/push_ask.dart';
+import '../push/push_platform.dart';
+import '../push/push_settings.dart';
 import '../shell/how_it_works.dart';
 import 'delete_account.dart';
 import 'sign_out_action.dart';
@@ -32,6 +35,7 @@ enum MoreChoice {
   terms,
   cameraAccess,
   sessionStatus,
+  notifications,
   howItWorks,
   signOut,
   deleteAccount,
@@ -43,6 +47,7 @@ enum MoreChoice {
     MoreChoice.terms => 'Terms',
     MoreChoice.cameraAccess => 'Camera access',
     MoreChoice.sessionStatus => 'Session status',
+    MoreChoice.notifications => 'Notifications',
     MoreChoice.howItWorks => kHowSondrWorks,
     MoreChoice.signOut => 'Sign out',
     MoreChoice.deleteAccount => 'Delete account',
@@ -61,6 +66,10 @@ enum MoreChoice {
 /// Camera access's pattern.
 String sessionStatusDetail(bool on) => on ? '· On' : '· Off';
 
+/// "· On" only when iOS allows them and the account wants them.
+String notificationsDetail(PushPermission? permission, bool enabled) =>
+    permission == PushPermission.authorized && enabled ? '· On' : '· Off';
+
 /// The three pages, which a guest sees as well.
 const List<MoreChoice> kMorePages = [
   MoreChoice.support,
@@ -78,6 +87,8 @@ List<MoreChoice> moreChoicesFor({required bool signedIn, bool debug = false}) =>
   // A guest takes photos too.
   MoreChoice.cameraAccess,
   if (signedIn) MoreChoice.sessionStatus,
+  // Directly under it, the same kind of row.
+  if (signedIn) MoreChoice.notifications,
   MoreChoice.howItWorks,
   if (signedIn) MoreChoice.signOut,
   if (signedIn) MoreChoice.deleteAccount,
@@ -111,6 +122,15 @@ Future<String?> showMoreSheet(
   // The same for Session status: a tap writes the setting, and the row
   // says what it now is.
   final showing = ref.listenManual(showInSessionProvider, (_, _) {
+    if (onList) open?.update(view());
+  });
+  // And Notifications: iOS's answer, read afresh — it may have changed in
+  // Settings — and the account's setting.
+  unawaited(ref.read(pushPermissionProvider.notifier).refresh());
+  final pushing = ref.listenManual(pushPermissionProvider, (_, _) {
+    if (onList) open?.update(view());
+  });
+  final wanting = ref.listenManual(pushEnabledProvider, (_, _) {
     if (onList) open?.update(view());
   });
 
@@ -158,6 +178,32 @@ Future<String?> showMoreSheet(
           // In place: the row flips, the sheet stays.
           final on = ref.read(showInSessionProvider).value ?? true;
           await ref.read(presenceBackendProvider)?.setShowInSession(!on);
+        case MoreChoice.notifications:
+          final permission = await ref.read(pushPermissionProvider.future);
+          switch (permission) {
+            case PushPermission.notDetermined:
+              // Never asked: our question, in this same blur, and back to
+              // the list with the row saying what was answered.
+              onList = false;
+              handle.show(pushAskView(
+                onTurnOn: () async {
+                  await turnOnPush(ref);
+                  onList = true;
+                  handle.show(view());
+                },
+                onNotNow: () {
+                  onList = true;
+                  handle.show(view());
+                },
+              ));
+            case PushPermission.denied:
+              // Only Settings can change it now.
+              await ref.read(appSettingsOpenerProvider)();
+            case PushPermission.authorized:
+              // In place: the row flips, the sheet stays.
+              final on = ref.read(pushEnabledProvider).value ?? true;
+              await ref.read(pushBackendProvider)?.setEnabled(!on);
+          }
         case MoreChoice.howItWorks:
           // In the same blur: the list cross-fades to the three tabs.
           onList = false;
@@ -181,6 +227,10 @@ Future<String?> showMoreSheet(
                 cameraAccessDetail(ref.read(cameraAccessProvider).value),
               MoreChoice.sessionStatus =>
                 sessionStatusDetail(ref.read(showInSessionProvider).value ?? true),
+              MoreChoice.notifications => notificationsDetail(
+                ref.read(pushPermissionProvider).value,
+                ref.read(pushEnabledProvider).value ?? true,
+              ),
               _ => null,
             },
             // The two that act on the account, and Debug with them: the
@@ -196,6 +246,8 @@ Future<String?> showMoreSheet(
   });
   following.close();
   showing.close();
+  pushing.close();
+  wanting.close();
 
   return said;
 }

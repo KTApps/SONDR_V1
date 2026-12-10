@@ -9,6 +9,7 @@ import 'core/backend.dart';
 import 'features/first_run/first_run.dart';
 import 'features/photos/work_links.dart';
 import 'features/presence/presence_writer.dart';
+import 'features/push/push_settings.dart';
 import 'firebase_options.dart';
 
 Future<void> main() async {
@@ -56,6 +57,8 @@ Future<void> main() async {
   container.listen(presenceWriterProvider, (_, _) {});
   // Older shares linked to their posts, once, behind everything.
   container.listen(workLinksProvider, (_, _) {});
+  // This phone's push token kept on the account while iOS allows it.
+  container.listen(pushRegistrarProvider, (_, _) {});
   runApp(
     UncontrolledProviderScope(container: container, child: const SondrApp()),
   );

@@ -303,6 +303,9 @@ void main() {
     });
 
     test('every subcollection of their own space went', () async {
+      // This phone's push token: signed out for good, no pushes.
+      await db.doc('users/$me/devices/tok-1').set({'platform': 'ios'});
+      expect(kUserSubcollections, contains('devices'));
       await cascade.run();
       for (final name in kUserSubcollections) {
         final snap = await db.collection('users/$me/$name').get();

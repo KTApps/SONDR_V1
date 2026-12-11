@@ -203,52 +203,10 @@ class PostsRepository {
       'commentCount': 0,
       ...payload,
     });
-    // A milestone is news: every friend the post reaches hears of it.
-    // After the post, so a notice never points at nothing; batched under
-    // the limit; a failure here never undoes the post.
-    if (type == 'milestone') {
-      try {
-        await _tellFriends(
-          audience,
-          type: NotificationType.milestone,
-          actorHandle: author.username,
-          postId: ref.id,
-          taskName: payload['taskName'] as String?,
-          hours: payload['milestoneHours'] as int?,
-        );
-      } catch (e) {
-        debugPrint('SONDR milestone notices error: ${e.runtimeType}');
-      }
-    }
+    // A milestone's notices are the server's to write, once the post
+    // lands (functions/src/milestone.ts): the rules now take a notice only
+    // in the same write as what it announces, and this write is the post.
     return ref.id;
-  }
-
-  static const int _batchLimit = 450;
-
-  Future<void> _tellFriends(
-    List<String> audience, {
-    required NotificationType type,
-    required String actorHandle,
-    required String postId,
-    String? taskName,
-    int? hours,
-  }) async {
-    final friends = [for (final u in audience) if (u != uid) u];
-    for (var i = 0; i < friends.length; i += _batchLimit) {
-      final batch = db.batch();
-      for (final u in friends.skip(i).take(_batchLimit)) {
-        notifier.add(
-          batch,
-          recipientUid: u,
-          type: type,
-          actorHandle: actorHandle,
-          postId: postId,
-          taskName: taskName,
-          hours: hours,
-        );
-      }
-      await batch.commit();
-    }
   }
 
   /// One post by id, or null if it is gone or does not reach this user.
@@ -749,6 +707,27 @@ List<T> withoutBlockedAuthors<T>(
               if (!blockedUids.contains(authorOf(item))) item,
           ];
 
+/// Everything in [items] by [myUid] or by someone in [friendUids].
+///
+/// A post's audience is frozen when it is written, and unfriending takes
+/// the other person out of MY posts only — I stay in theirs. So their old
+/// day cards and milestones keep arriving; this keeps them off my screen,
+/// and lets them back the moment we are friends again. Null [friendUids]
+/// (not known yet, or unreadable) filters nothing: fails open, like
+/// [withoutBlockedAuthors].
+List<T> fromMeAndFriends<T>(
+  Iterable<T> items,
+  String? myUid,
+  Set<String>? friendUids,
+  String Function(T) authorOf,
+) =>
+    friendUids == null
+        ? items.toList()
+        : [
+            for (final item in items)
+              if (authorOf(item) == myUid || friendUids.contains(authorOf(item))) item,
+          ];
+
 /// Where the last day starts: 24 hours before it was last asked. Asked
 /// again on the way back into the app and every [kFeedRefresh] while it
 /// is open — a listener never drops a post as it ages, so the query is
@@ -831,7 +810,9 @@ final _feedStreamProvider = Provider<AsyncValue<List<Post>>>((ref) {
   return AsyncValue.data(mergeFeedPosts(r, m, now: ref.read(feedNowProvider)()));
 });
 
-/// The feed, with posts by blocked authors removed.
+/// The feed: my posts and my current friends' — not an ex-friend's, whose
+/// old posts still reach me — with blocked authors and hidden posts
+/// removed.
 ///
 /// `audience` is frozen at post time, so unfriending someone — which is what
 /// blocking does — cannot retroactively remove you from posts that already
@@ -843,9 +824,15 @@ final _feedStreamProvider = Provider<AsyncValue<List<Post>>>((ref) {
 final feedProvider = Provider<AsyncValue<List<Post>>>((ref) {
   final blocked = ref.watch(blockedUidsProvider);
   final hidden = ref.watch(hiddenKeysProvider);
+  final me = ref.watch(currentUidProvider);
+  final friends = ref.watch(currentFriendUidsProvider);
   return ref.watch(_feedStreamProvider).whenData(
         (posts) => withoutHidden(
-          withoutBlockedAuthors(posts, blocked, (p) => p.authorUid),
+          withoutBlockedAuthors(
+            fromMeAndFriends(posts, me, friends, (p) => p.authorUid),
+            blocked,
+            (p) => p.authorUid,
+          ),
           hidden,
           (p) => hiddenKey(ReportTarget.post, p.id),
         ),

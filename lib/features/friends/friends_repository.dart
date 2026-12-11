@@ -543,6 +543,22 @@ List<Friendship> _all(Ref ref) =>
 final friendsProvider = Provider<List<Friendship>>(
     (ref) => _all(ref).where((f) => f.isAccepted).toList());
 
+/// The uids of everyone this user is friends with now (accepted), for
+/// keeping the feed to them — or null while the friendships have not
+/// answered, or could not: then nothing is filtered, like the blocks. A
+/// blank feed would be worse than an ex-friend's post for a moment.
+final currentFriendUidsProvider = Provider<Set<String>?>((ref) {
+  final uid = ref.watch(currentUidProvider);
+  // No backend: no friendships to know of, and nothing of anyone else's.
+  if (uid == null || ref.watch(friendsRepositoryProvider) == null) return null;
+  final all = ref.watch(friendshipsProvider);
+  if (!all.hasValue || all.hasError) return null;
+  return {
+    for (final f in all.requireValue)
+      if (f.isAccepted) f.otherUid(uid),
+  };
+});
+
 final incomingRequestsProvider = Provider<List<Friendship>>((ref) {
   final uid = ref.watch(currentUidProvider);
   if (uid == null) return const [];

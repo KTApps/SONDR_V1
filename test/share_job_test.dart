@@ -168,10 +168,12 @@ void main() {
       expect((photos[0] as Map)['framing'], {'scale': 1.2, 'dx': 0.0, 'dy': 0.0});
       expect(photos.every((p) => (p as Map)['url'].toString().startsWith('https://')), isTrue);
 
-      // The order: every upload before the post; the notices land with it.
+      // The order: every upload before the post. The post goes alone — its
+      // friends' notices are the server's to write once it lands.
       expect(backend.calls.lastIndexOf('upload'), lessThan(backend.calls.indexOf('createPost')));
       expect(backend.calls, isNot(contains('notify')));
-      expect(backend.notices, [['a', 'b']]);
+      expect(backend.writes, ['post-1']);
+      expect(doc['audience'], ['me', 'a', 'b']);
       expect(backend.covers, hasLength(1));
       expect(backend.tagged.single, ['t_0', 't_1', 't_999']);
       // The milestone's link goes on its collage; its photos are tagged
@@ -203,7 +205,7 @@ void main() {
       await settle(r, 'post-1');
       expect(backend.uploads.keys.toSet(), {'users/me/posts/post-1/0.jpg', 'users/me/photos/t_999.jpg'});
       expect(backend.posts['post-1']!['authorUid'], 'me');
-      expect(backend.notices, isEmpty);
+      expect(backend.writes, ['post-1']);
       expect(backend.covers, isEmpty);
       final doc = backend.posts['post-1']!;
       expect(doc['type'], 'session');
@@ -277,7 +279,7 @@ void main() {
 
   group('falsifying the idempotency', () {
     for (final step in ['upload', 'createPost', 'markShared', 'savePhoto']) {
-      test('a failure at $step, then a retry: one post, one file per path, one notice per friend', () async {
+      test('a failure at $step, then a retry: one post, written once, one file per path', () async {
         final backend = withOriginals()..failAt = step;
         final store = MemoryShareJobStore();
         final r = runner(backend, store: store);
@@ -285,7 +287,7 @@ void main() {
         await settle(r, 'post-1');
         expect(store.jobs, isEmpty, reason: 'retried and done');
         expect(backend.posts.length, 1);
-        expect(backend.notices, [['a', 'b']]);
+        expect(backend.writes, ['post-1']);
         expect(backend.uploads.keys, hasLength(6), reason: 'no extra paths, whatever was rerun');
         expect(backend.savedPhotos.map((p) => p.id).toSet(), {'t_999'});
       });
@@ -351,18 +353,18 @@ void main() {
       final first = runner(backend, store: store);
       await first.begin(uploaded.copyWith(step: ShareStep.prepared));
       await settle(first, 'post-1');
-      expect(backend.notices, [['a', 'b']]);
-      // The rerun's write is refused as a whole, the post being there.
+      expect(backend.writes, ['post-1']);
+      // The rerun's write is refused, the post being there.
       await store.save(uploaded);
       backend.checks['post-1'] = PostCheck.pending; // not triaged away: let it run
       final again = runner(backend, store: store);
       await again.resume();
       await settle(again, 'post-1');
-      expect(backend.notices, [['a', 'b']], reason: 'told once');
+      expect(backend.writes, ['post-1'], reason: 'written once');
       expect(again.stateOf('post-1'), isNull, reason: 'done, not failed');
     });
 
-    test('a session post tells nobody', () async {
+    test('a session post: the post, and nothing else', () async {
       final backend = withOriginals();
       final r = runner(backend);
       await r.begin(ShareJob(
@@ -371,7 +373,7 @@ void main() {
         photos: [ShareJobPhoto(id: 't_999', localPath: shot.path, isNew: true)],
       ));
       await settle(r, 'post-1');
-      expect(backend.notices, isEmpty);
+      expect(backend.writes, ['post-1']);
       expect(backend.posts.keys, ['post-1']);
     });
 
@@ -594,7 +596,7 @@ void main() {
       await r.resume();
       expect(store.jobs, isEmpty);
       expect(backend.posts, isEmpty);
-      expect(backend.notices, isEmpty);
+      expect(backend.writes, isEmpty);
       expect(r.stateOf('post-1')?.status, ShareJobStatus.discarded);
       expect(r.stateOf('post-1')?.lastError, 'post deleted');
     });

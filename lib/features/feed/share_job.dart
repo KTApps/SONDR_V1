@@ -598,16 +598,11 @@ abstract class ShareBackend {
   Future<PostAuthor> author();
   Future<List<String>> audience();
 
-  /// The post, complete, and — for a milestone — a notice to each of
-  /// [friends], in ONE write, so a post that is there has its notices
-  /// with it. Set by id: a rerun writes the same post again, and a rerun
-  /// of a write that already landed is taken as landed.
-  Future<void> createPost(
-    ShareJob job,
-    Map<String, dynamic> doc, {
-    required PostAuthor author,
-    required List<String> friends,
-  });
+  /// The post, complete, in one write. Set by id: a rerun of a write that
+  /// already landed is taken as landed. Its notices are not the app's to
+  /// write: for a milestone the server writes one to each friend it
+  /// reaches once the post lands.
+  Future<void> createPost(ShareJob job, Map<String, dynamic> doc);
 
   /// Whether the post is there, and finished.
   Future<PostCheck> checkPost(String postId);
@@ -978,14 +973,12 @@ class ShareJobRunner {
       final audience = await audienceFuture;
       job = job.copyWith(audience: audience);
       await _persist(job);
-      final friends = [for (final u in audience) if (u != uid) u];
-      await backend.createPost(
-        job,
-        job.document(uid, author, audience),
-        author: author,
-        friends: job.isMilestone ? friends : const [],
-      );
-      trace?.mark('post written, friends told');
+      // The post alone. A milestone's friends hear of it from the server,
+      // which writes their notices when the post lands (functions/src/
+      // milestone.ts) — in one batch here, the rules' 20 lookups capped
+      // a milestone at 19 friends.
+      await backend.createPost(job, job.document(uid, author, audience));
+      trace?.mark('post written');
       trace?.friendsCanSee();
       job = job.copyWith(step: ShareStep.posted);
       await _persist(job);

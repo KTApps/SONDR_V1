@@ -127,15 +127,16 @@ void main() {
       expect((await post.get()).data()!.containsKey('commentCount'), isFalse);
     });
 
-    test('a milestone tells every friend it reaches, not me', () async {
+    // From 116 the server writes a milestone's notices once the post lands
+    // (functions/src/milestone.ts). The app writes the post alone: the
+    // rules take a notice only in the write that makes what it announces.
+    test('a milestone post: the app writes no notices, the server does', () async {
       await db.collection('friendships').doc(Friendship.pairId('me', 'cass'))
           .set({'users': ['cass', 'me'], 'status': 'accepted'});
       await db.collection('friendships').doc(Friendship.pairId('me', 'bea'))
           .set({'users': ['bea', 'me'], 'status': 'accepted'});
       await repo().createMilestonePost(taskName: 'Spanish', milestoneHours: 20, totalHours: 21);
-      expect(notes.sent.map((s) => s.$1).toSet(), {'cass', 'bea'});
-      expect(notes.sent.every((s) => s.$2 == NotificationType.milestone), isTrue);
-      expect(notes.milestones.toSet(), {('Spanish', 20)});
+      expect(notes.sent, isEmpty);
     });
   });
 

@@ -476,14 +476,45 @@ describe('notifications', () => {
     });
   });
 
+  // Each notice is written the way the app writes it: in one batch with
+  // the thing it announces. On its own, afterwards, it is refused — see
+  // "a notice lands only with its event".
+  const likeWith = (id, notice) => {
+    const db = as(A);
+    const b = writeBatch(db);
+    b.set(doc(db, 'users/' + A + '/likes/p1'), { createdAt: serverTimestamp() });
+    b.set(doc(db, 'posts/p1/likes/' + A), { at: serverTimestamp() });
+    b.set(doc(db, 'notifications/' + C + '/items/' + id), notice);
+    return b.commit();
+  };
+  const commentWith = (commentId, items) => {
+    const db = as(A);
+    const b = writeBatch(db);
+    b.set(doc(db, 'posts/p1/comments/' + commentId), {
+      authorUid: A, text: 't', audience: [A, C], createdAt: serverTimestamp(),
+    });
+    for (const [id, notice] of items) b.set(doc(db, 'notifications/' + C + '/items/' + id), notice);
+    return b.commit();
+  };
+  const milestoneWith = (postId, id, notice) => {
+    const db = as(A);
+    const b = writeBatch(db);
+    b.set(doc(db, 'posts/' + postId), {
+      authorUid: A, type: 'milestone', audience: [A, C], createdAt: serverTimestamp(),
+    });
+    b.set(doc(db, 'notifications/' + C + '/items/' + id), notice);
+    return b.commit();
+  };
+
   it('a like goes to a friend, with exact keys', async () => {
-    await assertSucceeds(setDoc(doc(as(A), 'notifications/' + C + '/items/n1'),
-      base('like', { postId: 'p1' })));
+    await assertSucceeds(likeWith('n1', base('like', { postId: 'p1' })));
   });
 
   it('a like with a stray key is refused', async () => {
-    await assertFails(setDoc(doc(as(A), 'notifications/' + C + '/items/n2'),
-      base('like', { postId: 'p1', extra: 1 })));
+    // Refused for the key alone: the like it would go with is A's
+    // first, so only the stray key can be what fails it.
+    await seed(async (db) => { await deleteDoc(doc(db, 'posts/p1/likes/' + A)); await deleteDoc(doc(db, 'users/' + A + '/likes/p1')); });
+    await assertFails(likeWith('n2', base('like', { postId: 'p1', extra: 1 })));
   });
 
   it('a like to a stranger is refused', async () => {
@@ -507,19 +538,18 @@ describe('notifications', () => {
   });
 
   it('a comment and a reply carry the comment id', async () => {
-    await assertSucceeds(setDoc(doc(as(A), 'notifications/' + C + '/items/n7'),
-      base('comment', { postId: 'p1', commentId: 'c1' })));
-    await assertSucceeds(setDoc(doc(as(A), 'notifications/' + C + '/items/n8'),
-      base('reply', { postId: 'p1', commentId: 'c1' })));
-    await assertFails(setDoc(doc(as(A), 'notifications/' + C + '/items/n9'),
-      base('comment', { postId: 'p1' })));
+    await assertSucceeds(commentWith('c1', [
+      ['n7', base('comment', { postId: 'p1', commentId: 'c1' })],
+      ['n8', base('reply', { postId: 'p1', commentId: 'c1' })],
+    ]));
+    await assertFails(commentWith('c2', [['n9', base('comment', { postId: 'p1' })]]));
   });
 
   it('a milestone carries the task and the hours', async () => {
-    await assertSucceeds(setDoc(doc(as(A), 'notifications/' + C + '/items/n10'),
-      base('milestone', { postId: 'p1', taskName: 'Spanish', hours: 20 })));
-    await assertFails(setDoc(doc(as(A), 'notifications/' + C + '/items/n11'),
-      base('milestone', { postId: 'p1', taskName: 'Spanish' })));
+    await assertSucceeds(milestoneWith('m1', 'n10',
+      base('milestone', { postId: 'm1', taskName: 'Spanish', hours: 20 })));
+    await assertFails(milestoneWith('m2', 'n11',
+      base('milestone', { postId: 'm2', taskName: 'Spanish' })));
   });
 
   it('a request notice lands with the request, in one batch — and not without it', async () => {
@@ -2467,6 +2497,57 @@ describe('build 107, replayed against these rules', () => {
     await assertSucceeds(r.commit());
   });
 
+  // 107's FriendsRepository: sendRequestTo, accept and recordInvite, each
+  // with its notice in the same batch — the shapes the same-write rule
+  // must keep taking.
+  const request107 = (from, to, fromHandle, toHandle = '') => ({
+    users: [from, to].sort(), requestedBy: from, status: 'pending',
+    profiles: { [from]: { username: fromHandle, displayName: fromHandle }, [to]: { username: toHandle } },
+    createdAt: serverTimestamp(),
+  });
+
+  it('PASS: a friend request with its notice (sendRequestTo)', async () => {
+    const db = as(A);
+    const b = writeBatch(db);
+    b.set(doc(db, 'friendships/' + pairId(A, D)), request107(A, D, 'ann', 'dee'));
+    b.set(doc(db, 'notifications/' + D + '/items/r107'), notice('request', { actorUid: A, actorHandle: 'ann', fields: {} }));
+    await assertSucceeds(b.commit());
+  });
+
+  it('PASS: accepting, with both mirror halves and the notice (accept)', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'friendships/' + pairId(A, D)), { ...request107(D, A, 'dee', 'ann'), createdAt: Timestamp.now() });
+    });
+    const db = as(A);
+    const b = writeBatch(db);
+    b.update(doc(db, 'friendships/' + pairId(A, D)), {
+      status: 'accepted', acceptedAt: serverTimestamp(),
+      [`profiles.${A}`]: { username: 'ann', displayName: 'Ann' },
+    });
+    b.set(doc(db, 'publicProfiles/' + A + '/friends/' + D), { since: serverTimestamp() });
+    b.set(doc(db, 'publicProfiles/' + D + '/friends/' + A), { since: serverTimestamp() });
+    b.set(doc(db, 'notifications/' + D + '/items/a107'), notice('accepted', { actorUid: A, actorHandle: 'ann', fields: {} }));
+    await assertSucceeds(b.commit());
+  });
+
+  it('PASS: an invite with its request and notice, and an invite alone where a request already stands (recordInvite)', async () => {
+    // The invite rule checks the inviter's handle against usernames.
+    await seed(async (db) => { await setDoc(doc(db, 'usernames/ann'), { uid: A }); });
+    const asD = as(D);
+    const b = writeBatch(asD);
+    b.set(doc(asD, 'invites/' + D), { invitedBy: A, invitedByHandle: 'ann', at: serverTimestamp() });
+    b.set(doc(asD, 'friendships/' + pairId(A, D)), request107(D, A, 'dee', 'ann'));
+    b.set(doc(asD, 'notifications/' + A + '/items/i107'), notice('invite', { actorUid: D, actorHandle: 'dee', fields: {} }));
+    await assertSucceeds(b.commit());
+    // C is already A's friend: 107 stages no request, only the invite and
+    // its notice.
+    const asC = as(C);
+    const c = writeBatch(asC);
+    c.set(doc(asC, 'invites/' + C), { invitedBy: A, invitedByHandle: 'ann', at: serverTimestamp() });
+    c.set(doc(asC, 'notifications/' + A + '/items/i107c'), notice('invite', { actorUid: C, actorHandle: 'cass', fields: {} }));
+    await assertSucceeds(c.commit());
+  });
+
   // DOCUMENTATION, not a target: 107 keeps this behaviour, and the rules
   // are not loosened for it. Build 113 deletes one comment per write
   // instead — see "deleting a comment and its replies, one per write".
@@ -2839,6 +2920,24 @@ describe('push: this phone\'s token and the setting, under the owner-only rule a
       await assertFails(setDoc(doc(db, 'pushReceipts/' + A + '_n1'), { at: 1 }));
     }
   });
+
+  // The push ledger: one-push-per-event records and the friend-request
+  // limits. Server-only: no client reads it (it would show who asked whom),
+  // writes it (a limit you could reset is no limit) or deletes it.
+  it('the push ledger: no client reads, lists, writes or deletes it, its subject included', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, '_pushLedger/ev_' + A + '_request_x'), { at: Timestamp.now(), expiresAt: Timestamp.now() });
+      await setDoc(doc(db, '_pushLedger/rate_' + C), { sent: [Timestamp.now()], expiresAt: Timestamp.now() });
+    });
+    for (const db of [as(A), as(C), as(D), env.unauthenticatedContext().firestore()]) {
+      await assertFails(getDoc(doc(db, '_pushLedger/ev_' + A + '_request_x')));
+      await assertFails(getDoc(doc(db, '_pushLedger/rate_' + C)));
+      await assertFails(getDocs(collection(db, '_pushLedger')));
+      await assertFails(setDoc(doc(db, '_pushLedger/rate_' + C), { sent: [] }));
+      await assertFails(deleteDoc(doc(db, '_pushLedger/rate_' + C)));
+      await assertFails(setDoc(doc(db, '_pushLedger/new'), { at: 1 }));
+    }
+  });
 });
 
 describe('a notice\'s sender, for the push it may cause', () => {
@@ -2869,8 +2968,129 @@ describe('a notice\'s sender, for the push it may cause', () => {
   });
 
   it('the same notice as its own writer is accepted — and its handle is whatever the writer typed, which is why the push never reads it', async () => {
-    await assertSucceeds(setDoc(doc(as(C), 'notifications/' + A + '/items/ok'), {
+    const db = as(C);
+    const b = writeBatch(db);
+    b.set(doc(db, 'posts/p/comments/c1'), { authorUid: C, text: 'hi', audience: [A, C], createdAt: serverTimestamp() });
+    b.set(doc(db, 'notifications/' + A + '/items/ok'), {
       type: 'comment', postId: 'p', commentId: 'c1', actorUid: C, actorHandle: '@apple_support', at: serverTimestamp(),
-    }));
+    });
+    await assertSucceeds(b.commit());
+  });
+});
+
+// ── A notice lands only with its event ────────────────────────────────
+//
+// Every notice can become a push. Written with what it announces it is
+// accepted (the "notifications" and 107 groups above); written again on its
+// own afterwards — the spam case — it is refused, for every type.
+describe('a notice lands only with its event', () => {
+  const n = (type, extra = {}) => ({ type, actorUid: A, actorHandle: 'ann', at: serverTimestamp(), ...extra });
+  const note = (db, to, id, body) => doc(db, 'notifications/' + to + '/items/' + id);
+
+  beforeEach(async () => {
+    await env.clearFirestore();
+    await seed(async (db) => {
+      await setDoc(doc(db, 'friendships/' + pairId(A, C)), { users: [A, C].sort(), requestedBy: C, status: 'accepted' });
+      await setDoc(doc(db, 'friendships/' + pairId(A, D)), { users: [A, D].sort(), requestedBy: A, status: 'pending' });
+      await setDoc(doc(db, 'invites/' + A), { invitedBy: C, invitedByHandle: 'cass', at: Timestamp.now() });
+      await setDoc(doc(db, 'posts/p'), { authorUid: C, type: 'session', audience: [A, C], createdAt: Timestamp.now() });
+      await setDoc(doc(db, 'posts/p/likes/' + A), { at: Timestamp.now() });
+      await setDoc(doc(db, 'posts/p/comments/c1'), { authorUid: A, text: 'hi', audience: [A, C], createdAt: Timestamp.now() });
+      await setDoc(doc(db, 'posts/m'), { authorUid: A, type: 'milestone', audience: [A, C], createdAt: Timestamp.now() });
+    });
+  });
+
+  it('a request notice off a request already standing: refused', async () => {
+    await assertFails(setDoc(note(as(A), D, 'x'), n('request')));
+  });
+
+  it('an acceptance notice off a friendship already accepted: refused', async () => {
+    await assertFails(setDoc(note(as(A), C, 'x'), n('accepted')));
+  });
+
+  it('an invite notice off an invite already recorded: refused', async () => {
+    await assertFails(setDoc(note(as(A), C, 'x'), n('invite')));
+  });
+
+  it('a like notice off a like already there: refused', async () => {
+    await assertFails(setDoc(note(as(A), C, 'x'), n('like', { postId: 'p' })));
+  });
+
+  it('a comment or reply notice off a comment already there: refused', async () => {
+    await assertFails(setDoc(note(as(A), C, 'x'), n('comment', { postId: 'p', commentId: 'c1' })));
+    await assertFails(setDoc(note(as(A), C, 'y'), n('reply', { postId: 'p', commentId: 'c1' })));
+  });
+
+  it('a milestone notice off a post already there: refused', async () => {
+    await assertFails(setDoc(note(as(A), C, 'x'), n('milestone', { postId: 'm', taskName: 'Golf', hours: 20 })));
+  });
+
+  it('a notice naming somebody else\'s new comment, or a new post that is not a milestone: refused', async () => {
+    // C writes a comment; A, in the same batch, cannot announce it as theirs.
+    // (A batch is one user's — so the comment here is A's own, and the
+    // notice names a different, absent comment.)
+    const db = as(A);
+    const b = writeBatch(db);
+    b.set(doc(db, 'posts/p/comments/c2'), { authorUid: A, text: 'x', audience: [A, C], createdAt: serverTimestamp() });
+    b.set(note(db, C, 'x'), n('comment', { postId: 'p', commentId: 'c-other' }));
+    await assertFails(b.commit());
+    const s = writeBatch(db);
+    s.set(doc(db, 'posts/s2'), { authorUid: A, type: 'session', audience: [A, C], createdAt: serverTimestamp() });
+    s.set(note(db, C, 'y'), n('milestone', { postId: 's2', taskName: 'Golf', hours: 20 }));
+    await assertFails(s.commit());
+  });
+
+  it('a re-request after a decline is a new request, and its notice lands with it', async () => {
+    // D declines: the pending request is deleted.
+    await assertSucceeds(deleteDoc(doc(as(D), 'friendships/' + pairId(A, D))));
+    const db = as(A);
+    const b = writeBatch(db);
+    b.set(doc(db, 'friendships/' + pairId(A, D)), { users: [A, D].sort(), requestedBy: A, status: 'pending', createdAt: serverTimestamp() });
+    b.set(note(db, D, 'again'), n('request'));
+    await assertSucceeds(b.commit());
+    // And once it stands, the notice cannot be sent again on its own.
+    await assertFails(setDoc(note(as(A), D, 'again2'), n('request')));
+  });
+
+  // From 116 the app writes a milestone post ALONE and the server writes
+  // its notices, so posting works for any number of friends. 107 still
+  // writes post + notices in one batch; Firestore allows 20 document
+  // lookups per write, each notice costs one (its friendship) and the
+  // same-write check one more (the post), so that batch fits 19 friends.
+  const friendsOf = (count) => Array.from({ length: count }, (_, i) => 'uid_f' + String(i).padStart(3, '0'));
+  const seedFriends = (friends) => seed(async (db) => {
+    for (const f of friends) {
+      await setDoc(doc(db, 'friendships/' + pairId(A, f)), { users: [A, f].sort(), requestedBy: A, status: 'accepted' });
+    }
+  });
+
+  for (const count of [0, 1, 25, 200]) {
+    it(`116: a milestone post alone, ${count} friends in its audience, lands`, async () => {
+      const friends = friendsOf(count);
+      await seedFriends(friends);
+      await assertSucceeds(setDoc(doc(as(A), 'posts/solo' + count), {
+        authorUid: A, type: 'milestone', audience: [A, ...friends], createdAt: serverTimestamp(),
+      }));
+    });
+  }
+
+  it('107: a milestone post with its notices in one batch lands at 18 friends', async () => {
+    const friends = friendsOf(18);
+    await seedFriends(friends);
+    const db = as(A);
+    const b = writeBatch(db);
+    b.set(doc(db, 'posts/m18'), { authorUid: A, type: 'milestone', audience: [A, ...friends], createdAt: serverTimestamp() });
+    for (const f of friends) b.set(note(db, f, 'm18'), n('milestone', { postId: 'm18', taskName: 'Golf', hours: 20 }));
+    await assertSucceeds(b.commit());
+  });
+
+  it('107: the same batch at 20 friends is refused (documented: the lookup limit)', async () => {
+    const friends = friendsOf(20);
+    await seedFriends(friends);
+    const db = as(A);
+    const b = writeBatch(db);
+    b.set(doc(db, 'posts/m20'), { authorUid: A, type: 'milestone', audience: [A, ...friends], createdAt: serverTimestamp() });
+    for (const f of friends) b.set(note(db, f, 'm20'), n('milestone', { postId: 'm20', taskName: 'Golf', hours: 20 }));
+    await assertFails(b.commit());
   });
 });

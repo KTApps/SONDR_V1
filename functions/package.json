@@ -1,14 +1,14 @@
 {
   "name": "sondr-functions",
   "private": true,
-  "description": "Push notifications for sondr: one trigger on a new notice.",
+  "description": "Push notifications for sondr: a push per new notice, milestone notices, and the report alert.",
   "main": "lib/index.js",
   "engines": {
     "node": "22"
   },
   "scripts": {
     "build": "tsc",
-    "test": "node --test test/push.test.mjs"
+    "test": "node --test --test-concurrency=1 test/push.test.mjs test/safety.test.mjs"
   },
   "dependencies": {
     "firebase-admin": "13.10.0",

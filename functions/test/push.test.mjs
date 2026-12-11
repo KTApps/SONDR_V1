@@ -163,7 +163,9 @@ describe('push on a new notice', () => {
   it('a retry of the same notice sends once', async () => {
     const sent = [];
     const sender = { async send(uid, tokens, m) { sent.push(...tokens.map((t) => [uid, t, m.body])); return tokens.map(() => ({ ok: true, invalid: false })); } };
-    const notice = { type: 'request', actorUid: C, actorHandle: 'cass' };
+    // An acceptance: a request's retry is caught as well, by the pair
+    // limit (see safety.test.mjs), but this is the duplicate path.
+    const notice = { type: 'accepted', actorUid: C, actorHandle: 'cass' };
     assert.equal(await handleNotice(db, sender, A, 'n-retry', notice), 'sent');
     assert.equal(await handleNotice(db, sender, A, 'n-retry', notice), 'skip:duplicate');
     assert.equal(sent.length, 2, 'two phones, once each');

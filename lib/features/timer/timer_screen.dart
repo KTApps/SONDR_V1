@@ -174,10 +174,8 @@ class _TimerScreenState extends ConsumerState<TimerScreen>
     WidgetRef ref,
     DateTime endedAt,
   ) async {
-    final outcome = await ref
-        .read(timerControllerProvider.notifier)
-        .stop(endedAt: endedAt);
-    if (!context.mounted) return;
+    final outcome = await _stop(ref, endedAt: endedAt);
+    if (outcome == null || !context.mounted) return;
     if (outcome.reachedMilestone && outcome.taskId != null) {
       unawaited(
         autoComposeCollage(ref, outcome.taskId!, outcome.milestoneHours!),
@@ -460,8 +458,26 @@ class _TimerScreenState extends ConsumerState<TimerScreen>
 
   int? _indexOrNull(int i) => i < 0 ? null : i;
 
+  /// Stop the session, or say that it could not be stopped.
+  ///
+  /// Null when the session's task could not be looked up — no task list to
+  /// be had. The session is still there, exactly as it was, so the answer
+  /// is to try again; the alternative was to throw it away uncredited.
+  Future<StopOutcome?> _stop(WidgetRef ref, {DateTime? endedAt}) async {
+    try {
+      return await ref
+          .read(timerControllerProvider.notifier)
+          .stop(endedAt: endedAt);
+    } catch (e) {
+      debugPrint('SONDR stop error: ${e.runtimeType}');
+      _say("Couldn't stop your session. Try again.");
+      return null;
+    }
+  }
+
   Future<void> _onStop(BuildContext context, WidgetRef ref, Task? task) async {
-    final outcome = await ref.read(timerControllerProvider.notifier).stop();
+    final outcome = await _stop(ref);
+    if (outcome == null) return;
     // The hours other people see. Covers the milestone crossing below too —
     // every crossing is logged time first — and writes nothing when the
     // whole-hour figure has not moved.

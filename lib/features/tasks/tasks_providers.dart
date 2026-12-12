@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/backend.dart';
+import '../../core/utils/date.dart';
 import 'firestore_tasks_repository.dart';
 import 'local_tasks_repository.dart';
 import 'models/task.dart';
@@ -30,6 +34,15 @@ class TasksController extends AsyncNotifier<List<Task>> {
   }
 
   TasksRepository get _repo => ref.read(tasksRepositoryProvider);
+
+  /// Field-level writes: the repository's own, or whole-task ones for a
+  /// repository that has nothing finer.
+  TaskFieldWrites get _writes {
+    final repo = _repo;
+    return repo is TaskFieldWrites
+        ? repo as TaskFieldWrites
+        : WholeTaskWrites(repo);
+  }
 
   /// Creates a task and refreshes the list. Returns the new task.
   ///
@@ -63,13 +76,14 @@ class TasksController extends AsyncNotifier<List<Task>> {
   /// Archives [taskId] (or restores it), then refreshes the list.
   ///
   /// A no-op when the task is already in that state, so a double tap on the
-  /// swipe tray costs nothing. The write goes through the same [save] as
-  /// logging time — a merge — so no other field is disturbed.
+  /// swipe tray costs nothing. Only the flag is written — never this
+  /// phone's copy of the task's hours, which another phone may have added
+  /// to since.
   Future<void> setArchived(String taskId, bool archived) async {
     final current = state.value ?? await _repo.fetchAll();
     final task = current.where((t) => t.id == taskId).firstOrNull;
     if (task == null || task.archived == archived) return;
-    await _repo.save(task.archivedAs(archived));
+    await _writes.setArchived(taskId, archived);
     state = AsyncData(await _repo.fetchAll());
   }
 
@@ -81,52 +95,166 @@ class TasksController extends AsyncNotifier<List<Task>> {
     state = AsyncData(await _repo.fetchAll());
   }
 
-  /// Logs [seconds] of effort against [taskId] on the day [when]. This is how a
-  /// finished/paused timer session lands in a task's history.
-  /// Credit [seconds] to [taskId] on [when]'s day.
+  /// The task [taskId], from the list once there is one.
   ///
-  /// Pass the [session] a real stop is crediting — `Task.sessionKey` of
-  /// its start — and crediting it twice becomes an overwrite instead of
-  /// an addition. The write still happens either way, because the caller
-  /// may be waiting for the server to acknowledge it. Without a session
-  /// this adds every time, which is what the debug time injectors want.
+  /// For crediting a session, which must not be decided on a list that has
+  /// not arrived: a Stop from the Lock Screen can launch the app and reach
+  /// here before the first fetch has answered. Waits for that fetch, and
+  /// asks once more before believing a task is gone.
+  ///
+  /// Null only when a list that DID load does not hold the task — it was
+  /// deleted. Throws when no list can be had, so the caller keeps the
+  /// session rather than crediting nobody.
+  Future<Task?> find(String taskId) async {
+    Task? pick(List<Task>? tasks) =>
+        tasks?.where((t) => t.id == taskId).firstOrNull;
+
+    var tasks = state.value;
+    if (tasks == null && state.isLoading) {
+      try {
+        tasks = await future.timeout(kTaskListWait);
+      } catch (_) {
+        // Asked again below; that answer is the one that counts.
+      }
+    }
+    final held = pick(tasks);
+    if (held != null) return held;
+    final fresh = await _repo.fetchAll().timeout(kTaskListWait);
+    if (ref.mounted) state = AsyncData(fresh);
+    return pick(fresh);
+  }
+
+  /// Credit [seconds] to [taskId] on [when]'s day. This is how a session
+  /// lands in a task's history.
+  ///
+  /// The server ADDS the seconds to the day (see [TaskFieldWrites.credit]),
+  /// so time another phone logged meanwhile is kept. An addition sent
+  /// twice counts twice, so the guard is here: pass the [session] a real
+  /// stop is crediting — `Task.sessionKey` of its start — and a session
+  /// the task already remembers adds nothing. The session lives on one
+  /// phone, and this list is read through Firestore's cache, which holds
+  /// this phone's own writes whether or not the server has them yet; so
+  /// "already credited" is known here even offline and after a relaunch.
+  /// Without a session this adds every time, which is what the debug time
+  /// injectors want.
+  ///
+  /// The list is updated at once, before the write is acknowledged: the
+  /// milestone check and everything on screen read the credited figures
+  /// straight away.
+  ///
+  /// [confirmed] waits for the server to acknowledge the write and throws
+  /// if it will not — for signing out, which must know. Without it the
+  /// write is left to land when it can: offline, an acknowledgement never
+  /// comes, and a Stop that waited for one never finished. A failure is
+  /// then caught here and the list re-read to say what is true.
   Future<void> logSeconds(
     String taskId,
     int seconds,
     DateTime when, {
     String? session,
+    bool confirmed = true,
   }) async {
     if (seconds <= 0) return;
     final current = state.value ?? await _repo.fetchAll();
     final task = current.where((t) => t.id == taskId).firstOrNull;
     if (task == null) return;
-    // A credit the task has already seen adds nothing (crediting() returns
-    // the task unchanged) but is still saved — a retry of a write the
-    // server never acknowledged has to reach it. The LOG is where the
-    // dedupe shows: a session already credited is not logged again.
+    final writes = _writes;
+    final day = DayKey.of(when);
     final already = session != null && task.hasCredited(session);
-    await _repo.save(
-      session == null
+
+    final Future<void> write;
+    if (already) {
+      // Nothing to add. Still written — the session's key again, which
+      // changes nothing — because the caller may be waiting for the server
+      // to acknowledge the credit this retries, and writes are
+      // acknowledged in order.
+      write = writes.credit(taskId, day: day, seconds: 0, session: session);
+    } else {
+      final credited = session == null
           ? task.addingSeconds(seconds, when)
-          : task.crediting(session, seconds, when),
-    );
-    state = AsyncData(await _repo.fetchAll());
-    if (already) return;
+          : task.crediting(session, seconds, when);
+      state = AsyncData([
+        for (final t in current) t.id == taskId ? credited : t,
+      ]);
+      write = writes.credit(
+        taskId,
+        day: day,
+        seconds: seconds,
+        session: session,
+      );
+      // The task remembers only its latest credits; the server's list is
+      // only ever added to, so what fell out here is taken out there.
+      final dropped = [
+        for (final s in task.creditedSessions)
+          if (!credited.creditedSessions.contains(s)) s,
+      ];
+      if (dropped.isNotEmpty) {
+        unawaited(_quietly(writes.forgetCredits(taskId, dropped)));
+      }
+    }
+
     // The session itself, beside the day it was credited to. Keyed by the
     // same instant as the credit, so a retry rewrites rather than adds.
     // A synthetic credit (the debug tools) has no session; its moment is
-    // its key.
-    await ref
-        .read(sessionLogProvider)
-        .record(
-          SessionRecord(
+    // its key. A session already credited is not logged again.
+    final record = already
+        ? null
+        : SessionRecord(
             taskId: taskId,
             at: int.tryParse(session ?? '') ?? when.millisecondsSinceEpoch,
             seconds: seconds,
-          ),
-        );
+          );
+    final log = ref.read(sessionLogProvider);
+
+    if (!confirmed) {
+      unawaited(
+        write.then<void>(
+          (_) {},
+          onError: (Object e) {
+            debugPrint('SONDR credit error: ${e.runtimeType}');
+            return _reread();
+          },
+        ),
+      );
+      if (record != null) unawaited(_quietly(log.record(record)));
+      return;
+    }
+
+    try {
+      await write;
+    } catch (_) {
+      // Refused, or never acknowledged: what the cache holds now is the
+      // truth, credited or not.
+      unawaited(_reread());
+      rethrow;
+    }
+    if (ref.mounted) state = AsyncData(await _repo.fetchAll());
+    if (record != null) await log.record(record);
+  }
+
+  /// The list again, after a write did not go as assumed.
+  Future<void> _reread() async {
+    try {
+      final fresh = await _repo.fetchAll();
+      if (ref.mounted) state = AsyncData(fresh);
+    } catch (_) {
+      // Nothing better to show than what is there.
+    }
+  }
+
+  /// A write nobody is waiting for must still have its failure caught.
+  Future<void> _quietly(Future<void> write) async {
+    try {
+      await write;
+    } catch (e) {
+      debugPrint('SONDR task write error: ${e.runtimeType}');
+    }
   }
 }
+
+/// How long crediting a session waits for the task list before giving up
+/// and keeping the session.
+const Duration kTaskListWait = Duration(seconds: 10);
 
 final tasksProvider =
     AsyncNotifierProvider<TasksController, List<Task>>(TasksController.new);

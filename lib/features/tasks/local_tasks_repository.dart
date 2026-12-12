@@ -4,7 +4,7 @@ import 'tasks_repository.dart';
 /// In-memory [TasksRepository] for local-first development. Holds tasks in a
 /// list and resolves instantly. Seeded with a few tasks at varying milestone
 /// progress so the dial has something real to show before persistence exists.
-class LocalTasksRepository implements TasksRepository {
+class LocalTasksRepository implements TasksRepository, TaskFieldWrites {
   LocalTasksRepository() {
     _seed();
   }
@@ -78,6 +78,26 @@ class LocalTasksRepository implements TasksRepository {
       _tasks[i] = task;
     }
   }
+
+  @override
+  Future<void> credit(
+    String taskId, {
+    required String day,
+    required int seconds,
+    String? session,
+  }) => WholeTaskWrites(this).credit(
+    taskId,
+    day: day,
+    seconds: seconds,
+    session: session,
+  );
+
+  @override
+  Future<void> forgetCredits(String taskId, List<String> sessions) async {}
+
+  @override
+  Future<void> setArchived(String taskId, bool archived) =>
+      WholeTaskWrites(this).setArchived(taskId, archived);
 
   // --- Seed-date helpers (relative keys, computed once at construction). ---
 

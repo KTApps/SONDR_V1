@@ -214,19 +214,40 @@ class FriendsRepository {
     required String username,
     required String displayName,
   }) async {
-    final batch = db.batch();
-    batch.delete(_friendships.doc(Friendship.pairId(uid, targetUid)));
-    // Their profile must stop listing us, and ours them, the moment the
-    // friendship goes — either party may clear either half.
-    removeFriendMirror(batch, db, uid, targetUid);
-    batch.set(_blocks.doc(Block.idFor(uid, targetUid)), {
-      'blocker': uid,
-      'blocked': targetUid,
-      'username': username,
-      'displayName': displayName,
-      'createdAt': FieldValue.serverTimestamp(),
-    });
-    await batch.commit();
+    // The friendship goes only if there is one. Deleting a friendship
+    // that does not exist is REFUSED — the rule reads the document's
+    // participants, and there is no document — and the refusal took the
+    // block with it: nobody but a friend could be blocked. Found by the
+    // same query the stream runs, never a get() of the pair, which is
+    // refused the same way.
+    final pairId = Friendship.pairId(uid, targetUid);
+    Future<void> write({required bool withFriendship}) {
+      final batch = db.batch();
+      if (withFriendship) batch.delete(_friendships.doc(pairId));
+      // Their profile must stop listing us, and ours them, the moment the
+      // friendship goes — either party may clear either half, and clearing
+      // a half that was never written is a no-op.
+      removeFriendMirror(batch, db, uid, targetUid);
+      batch.set(_blocks.doc(Block.idFor(uid, targetUid)), {
+        'blocker': uid,
+        'blocked': targetUid,
+        'username': username,
+        'displayName': displayName,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      return batch.commit();
+    }
+
+    final mine = await _friendships.where('users', arrayContains: uid).get();
+    final exists = mine.docs.any((d) => d.id == pairId);
+    try {
+      await write(withFriendship: exists);
+    } on FirebaseException catch (e) {
+      // The friendship appeared or went between the look and the write
+      // (they unfriended, or a request landed): once more, the other way.
+      if (e.code != 'permission-denied') rethrow;
+      await write(withFriendship: !exists);
+    }
     // Not awaited: the block itself is the thing that must land, and the
     // prune is retried at launch until the server confirms it. Making the
     // button wait on every post and comment would be a network round trip

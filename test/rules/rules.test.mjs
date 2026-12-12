@@ -7,7 +7,7 @@ import {
   assertSucceeds,
 } from '@firebase/rules-unit-testing';
 import {
-  Timestamp, arrayRemove, arrayUnion, collection, collectionGroup, deleteDoc, doc, getDoc, getDocs,
+  FieldPath, Timestamp, arrayRemove, arrayUnion, collection, collectionGroup, deleteDoc, doc, getDoc, getDocs,
   deleteField, increment, limit, orderBy, query, runTransaction, serverTimestamp, setDoc, updateDoc, where,
   writeBatch,
 } from 'firebase/firestore';
@@ -1258,6 +1258,210 @@ describe('changing a handle, as ProfileRepository.claimHandle does it', () => {
   });
 });
 
+describe('blocking, from any profile — FriendsRepository.blockUser', () => {
+  /**
+   * The block batch used to delete the friendship unconditionally. Deleting
+   * a friendship that does not exist is refused — the rule reads the
+   * document's participants, and there is no document — so the block went
+   * with it, and nobody but a friend could be blocked. The app now deletes
+   * the friendship only when its own query finds one. These are its exact
+   * batches.
+   */
+  function blockBatch(db, me, them, { withFriendship }) {
+    const b = writeBatch(db);
+    if (withFriendship) b.delete(doc(db, 'friendships/' + pairId(me, them)));
+    b.delete(doc(db, 'publicProfiles/' + me + '/friends/' + them));
+    b.delete(doc(db, 'publicProfiles/' + them + '/friends/' + me));
+    b.set(doc(db, 'blocks/' + me + '__' + them), {
+      blocker: me, blocked: them, username: 'x', displayName: 'X', createdAt: serverTimestamp(),
+    });
+    return b.commit();
+  }
+
+  async function hasFriendship(db, me, them) {
+    const mine = await getDocs(query(collection(db, 'friendships'), where('users', 'array-contains', me)));
+    return mine.docs.some((d) => d.id === pairId(me, them));
+  }
+
+  beforeEach(async () => {
+    await env.clearFirestore();
+  });
+
+  it('the old batch — deleting a friendship that is not there — is refused', async () => {
+    await assertFails(blockBatch(as(A), A, D, { withFriendship: true }));
+  });
+
+  it('a stranger can be blocked', async () => {
+    const db = as(A);
+    const exists = await assertSucceeds(hasFriendship(db, A, D));
+    assert.equal(exists, false);
+    await assertSucceeds(blockBatch(db, A, D, { withFriendship: exists }));
+  });
+
+  it('a friend can be blocked, and the friendship goes with it', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'friendships/' + pairId(A, C)), { users: [A, C].sort(), requestedBy: A, status: 'accepted' });
+      await setDoc(doc(db, 'publicProfiles/' + A + '/friends/' + C), { since: 1 });
+      await setDoc(doc(db, 'publicProfiles/' + C + '/friends/' + A), { since: 1 });
+    });
+    const db = as(A);
+    const exists = await hasFriendship(db, A, C);
+    assert.equal(exists, true);
+    await assertSucceeds(blockBatch(db, A, C, { withFriendship: exists }));
+    await seed(async (admin) => {
+      assert.equal((await getDoc(doc(admin, 'friendships/' + pairId(A, C)))).exists(), false);
+      assert.equal((await getDoc(doc(admin, 'publicProfiles/' + C + '/friends/' + A))).exists(), false);
+    });
+  });
+
+  it('somebody just unfriended can be blocked', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'friendships/' + pairId(A, C)), { users: [A, C].sort(), requestedBy: A, status: 'accepted' });
+    });
+    const db = as(A);
+    await assertSucceeds(deleteDoc(doc(db, 'friendships/' + pairId(A, C))));
+    await assertSucceeds(blockBatch(db, A, C, { withFriendship: await hasFriendship(db, A, C) }));
+  });
+
+  it('somebody whose request is pending can be blocked', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'friendships/' + pairId(A, C)), { users: [A, C].sort(), requestedBy: C, status: 'pending' });
+    });
+    const db = as(A);
+    await assertSucceeds(blockBatch(db, A, C, { withFriendship: await hasFriendship(db, A, C) }));
+  });
+});
+
+describe("a reply under somebody else's comment — PostsRepository.addComment", () => {
+  /**
+   * A post's audience is its AUTHOR's friends, so two commenters need not
+   * be friends of each other. The reply's batch carried a notice to the
+   * comment's author; a notice to a non-friend is refused, and the reply
+   * was refused with it. The app now leaves that notice out.
+   *
+   * A posts. B and C are A's friends, not each other's. B comments; C
+   * replies.
+   */
+  beforeEach(async () => {
+    await env.clearFirestore();
+    await seed(async (db) => {
+      for (const f of [B, C]) {
+        await setDoc(doc(db, 'friendships/' + pairId(A, f)), { users: [A, f].sort(), requestedBy: A, status: 'accepted' });
+      }
+      await setDoc(doc(db, 'posts/p1'), { authorUid: A, type: 'session', audience: [A, B, C], likeCount: 0, commentCount: 1 });
+      await setDoc(doc(db, 'posts/p1/comments/c1'), { authorUid: B, text: 'hi', audience: [A, B, C] });
+    });
+  });
+
+  function reply(db, { noticeToParent }) {
+    const b = writeBatch(db);
+    const ref = doc(collection(db, 'posts/p1/comments'));
+    b.set(ref, { authorUid: C, author: {}, text: 'yo', audience: [A, B, C], createdAt: serverTimestamp(), parentId: 'c1' });
+    b.update(doc(db, 'posts/p1'), { commentCount: increment(1) });
+    if (noticeToParent) {
+      b.set(doc(collection(db, 'notifications/' + B + '/items')), {
+        type: 'reply', actorUid: C, actorHandle: 'c', at: serverTimestamp(), postId: 'p1', commentId: ref.id,
+      });
+    }
+    b.set(doc(collection(db, 'notifications/' + A + '/items')), {
+      type: 'comment', actorUid: C, actorHandle: 'c', at: serverTimestamp(), postId: 'p1', commentId: ref.id,
+    });
+    return b.commit();
+  }
+
+  it('the old batch — with a notice to the non-friend — is refused whole', async () => {
+    await assertFails(reply(as(C), { noticeToParent: true }));
+  });
+
+  it('the reply posts once that notice is left out, and the post\'s author still hears', async () => {
+    await assertSucceeds(reply(as(C), { noticeToParent: false }));
+    await seed(async (db) => {
+      assert.equal((await getDoc(doc(db, 'posts/p1'))).get('commentCount'), 2);
+      assert.equal((await getDocs(collection(db, 'notifications/' + A + '/items'))).size, 1);
+    });
+  });
+
+  it('between friends the reply notice still lands', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'friendships/' + pairId(B, C)), { users: [B, C].sort(), requestedBy: B, status: 'accepted' });
+    });
+    await assertSucceeds(reply(as(C), { noticeToParent: true }));
+  });
+});
+
+describe('crediting a session — FirestoreTasksRepository.credit', () => {
+  /**
+   * A Stop adds to one day's figure on the server and records the session's
+   * key, in one update; it never rewrites the task from the phone's copy,
+   * which is how a second phone used to wipe the first one's day. These are
+   * the app's exact writes on users/{uid}/tasks/{taskId}.
+   */
+  const TASK = 'users/' + A + '/tasks/t1';
+  const DAY = '2026-12-12';
+
+  beforeEach(async () => {
+    await env.clearFirestore();
+    await seed(async (db) => {
+      await setDoc(doc(db, TASK), {
+        name: 'Golf', archived: false, createdAt: 1, secondsByDay: { [DAY]: 3600 }, creditedSessions: ['1'],
+      });
+    });
+  });
+
+  const credit = (db, path, seconds, key) => updateDoc(doc(db, path),
+    new FieldPath('secondsByDay', DAY), increment(seconds), 'creditedSessions', arrayUnion(key));
+
+  it('the owner adds to a day and records the session, in one update', async () => {
+    await assertSucceeds(credit(as(A), TASK, 1800, '2'));
+    await seed(async (db) => {
+      const t = await getDoc(doc(db, TASK));
+      assert.equal(t.get('secondsByDay')[DAY], 5400, 'added to, not replaced');
+      assert.deepEqual(t.get('creditedSessions'), ['1', '2']);
+      assert.equal(t.get('name'), 'Golf');
+    });
+  });
+
+  it('two phones adding to the same day both count', async () => {
+    await assertSucceeds(credit(as(A), TASK, 1800, '2'));
+    await assertSucceeds(credit(as(A), TASK, 600, '3'));
+    await seed(async (db) => {
+      assert.equal((await getDoc(doc(db, TASK))).get('secondsByDay')[DAY], 6000);
+    });
+  });
+
+  it('a first credit on a day with no figure yet', async () => {
+    await assertSucceeds(updateDoc(doc(as(A), TASK),
+      new FieldPath('secondsByDay', '2026-12-13'), increment(60), 'creditedSessions', arrayUnion('4')));
+  });
+
+  it('the retry of a credited session, the trim, and the archive flag', async () => {
+    await assertSucceeds(updateDoc(doc(as(A), TASK), { creditedSessions: arrayUnion('1') }));
+    await assertSucceeds(updateDoc(doc(as(A), TASK), { creditedSessions: arrayRemove('1') }));
+    await assertSucceeds(updateDoc(doc(as(A), TASK), { archived: true }));
+    await seed(async (db) => {
+      assert.equal((await getDoc(doc(db, TASK))).get('secondsByDay')[DAY], 3600, 'the hours are untouched');
+    });
+  });
+
+  it('a task deleted on another phone is not brought back', async () => {
+    await assertSucceeds(deleteDoc(doc(as(A), TASK)));
+    await assert.rejects(credit(as(A), TASK, 1800, '2'), (e) => e.code === 'not-found');
+    await seed(async (db) => {
+      assert.equal((await getDoc(doc(db, TASK))).exists(), false);
+    });
+  });
+
+  it('nobody else can credit it', async () => {
+    await assertFails(credit(as(B), TASK, 1800, '2'));
+  });
+
+  it('a guest credits their own task the same way', async () => {
+    await seed(async (db) => { await setDoc(doc(db, 'users/' + D + '/tasks/t1'), { name: 'Run', secondsByDay: {} }); });
+    const guest = env.authenticatedContext(D, { firebase: { sign_in_provider: 'anonymous' } }).firestore();
+    await assertSucceeds(credit(guest, 'users/' + D + '/tasks/t1', 60, '9'));
+  });
+});
+
 describe('what a leaving account may delete', () => {
   /**
    * The cascade runs on the client as the departing user, so every delete
@@ -2076,6 +2280,20 @@ describe('presence: who is in a session', () => {
         updatedAt: Timestamp.now(), expiresAt: Timestamp.fromMillis(Date.now() + 24 * HOUR),
       });
     });
+  });
+
+  it('an upgraded guest is a guest to the rules until its token is refreshed', async () => {
+    // Linking keeps the uid, and the rules read the TOKEN: the token minted
+    // for the guest still says "anonymous" until a new one is fetched, so
+    // the app refreshes it the moment the upgrade lands. Same uid, both.
+    const stale = env
+      .authenticatedContext(D, { firebase: { sign_in_provider: 'anonymous' } })
+      .firestore();
+    const fresh = env
+      .authenticatedContext(D, { firebase: { sign_in_provider: 'password' } })
+      .firestore();
+    await assertFails(setDoc(doc(stale, 'presence/' + D), record()));
+    await assertSucceeds(setDoc(doc(fresh, 'presence/' + D), record()));
   });
 
   it('the owner creates, refreshes and deletes their own', async () => {

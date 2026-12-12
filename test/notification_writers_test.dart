@@ -47,6 +47,10 @@ void main() {
       await db.collection('posts').doc('p1').set({'authorUid': 'cass', 'audience': ['me', 'cass', 'bea'], 'commentCount': 1});
       await db.collection('posts').doc('p1').collection('comments').doc('top')
           .set({'authorUid': 'bea', 'text': 't', 'audience': ['me', 'cass', 'bea']});
+      // Bea is my friend: a reply notice goes only to a friend, since the
+      // rules refuse one to anybody else (see friends_audit_test.dart).
+      await db.collection('friendships').doc('bea__me')
+          .set({'users': ['bea', 'me'], 'status': 'accepted', 'requestedBy': 'me'});
       await repo().addComment('p1', 'yes', parentId: 'top');
       expect(notes.sent.map((s) => (s.$1, s.$2)), [
         ('bea', NotificationType.reply),

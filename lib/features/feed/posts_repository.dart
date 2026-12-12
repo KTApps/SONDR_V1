@@ -370,7 +370,13 @@ class PostsRepository {
         commentId: commentRef.id,
       );
     } else {
-      if (parentAuthor != null) {
+      // Only to a friend. The post's audience is its AUTHOR's friends, so
+      // the comment being answered may be by somebody who is no friend of
+      // mine — and a notice to a non-friend is refused, which took the
+      // whole batch, reply included, down with it.
+      if (parentAuthor != null &&
+          parentAuthor != uid &&
+          (await _audience()).contains(parentAuthor)) {
         notifier.add(
           batch,
           recipientUid: parentAuthor,

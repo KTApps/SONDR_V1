@@ -350,6 +350,71 @@ void main() {
       }
     });
 
+    test('sign-out takes off a token this launch never wrote', () async {
+      // Under the account from an earlier launch; this one was never
+      // allowed to register (iOS's answer read as "not yet").
+      final platform = _Platform()..current = PushPermission.notDetermined;
+      final backend = _Backend()..tokens.add('tok-1');
+      final container = ProviderContainer(overrides: [
+        pushPlatformProvider.overrideWithValue(platform),
+        pushBackendProvider.overrideWithValue(backend),
+      ]);
+      addTearDown(container.dispose);
+      await container.read(pushPermissionProvider.future);
+      final registrar = container.read(pushRegistrarProvider);
+      await registrar.settle();
+      expect(backend.tokens, {'tok-1'}, reason: 'nothing written, nothing removed, by the launch');
+
+      await registrar.unregister();
+      expect(backend.tokens, isEmpty, reason: 'the phone was left on the account');
+    });
+
+    test('sign-out takes off both the token it wrote and the one the phone has now', () async {
+      final platform = _Platform()..current = PushPermission.authorized;
+      final backend = _Backend();
+      final container = ProviderContainer(overrides: [
+        pushPlatformProvider.overrideWithValue(platform),
+        pushBackendProvider.overrideWithValue(backend),
+      ]);
+      addTearDown(container.dispose);
+      await container.read(pushPermissionProvider.future);
+      final registrar = container.read(pushRegistrarProvider);
+      await Future<void>.delayed(Duration.zero);
+      await registrar.settle();
+      // The phone's token moved without this launch hearing of it, and an
+      // earlier launch had left the new one behind too.
+      platform.tokenValue = 'tok-9';
+      backend.tokens.add('tok-9');
+
+      await registrar.unregister();
+      expect(backend.tokens, isEmpty);
+    });
+
+    test('no token yet at launch: the one that arrives later is still written', () async {
+      final platform = _Platform()
+        ..current = PushPermission.authorized
+        ..tokenValue = null;
+      final backend = _Backend();
+      final container = ProviderContainer(overrides: [
+        pushPlatformProvider.overrideWithValue(platform),
+        pushBackendProvider.overrideWithValue(backend),
+      ]);
+      addTearDown(container.dispose);
+      await container.read(pushPermissionProvider.future);
+      final registrar = container.read(pushRegistrarProvider);
+      await Future<void>.delayed(Duration.zero);
+      await registrar.settle();
+      expect(backend.tokens, isEmpty);
+
+      platform.refresh.add('tok-late');
+      await Future<void>.delayed(Duration.zero);
+      await registrar.settle();
+      expect(backend.tokens, {'tok-late'}, reason: 'nothing was listening for it');
+
+      await registrar.unregister();
+      expect(backend.tokens, isEmpty);
+    });
+
     test('a guest has no backend, so nothing is written', () async {
       final platform = _Platform()..current = PushPermission.authorized;
       final container = ProviderContainer(overrides: [
@@ -369,6 +434,9 @@ class _Platform implements PushPlatform {
   PushPermission answer = PushPermission.authorized;
   int requested = 0;
   int tokenReads = 0;
+
+  /// What iOS hands over; null before it has.
+  String? tokenValue = 'tok-1';
   PushTap? initial;
   final StreamController<String> refresh = StreamController<String>.broadcast();
   final StreamController<PushTap> _taps = StreamController<PushTap>.broadcast();
@@ -387,7 +455,7 @@ class _Platform implements PushPlatform {
   @override
   Future<String?> token() async {
     tokenReads++;
-    return 'tok-1';
+    return tokenValue;
   }
 
   @override

@@ -37,12 +37,26 @@ const int kHomeTab = 0;
 /// of it — the auth screen, the handle, "Who invited you?" — REPLACES the
 /// one before, so however deep the flow has gone there is exactly one of
 /// its screens on the stack.
-void landAfterAuth(BuildContext context, WidgetRef ref, AuthLanding landing) {
+void landAfterAuth(BuildContext context, WidgetRef ref, AuthLanding landing) =>
+    landAfterAuthIn(
+      Navigator.of(context),
+      ProviderScope.containerOf(context, listen: false),
+      landing,
+    );
+
+/// [landAfterAuth] for a flow whose own widget may be gone by its end —
+/// the Apple button on Profile, which the account switch takes down.
+void landAfterAuthIn(
+  NavigatorState navigator,
+  ProviderContainer container,
+  AuthLanding landing,
+) {
+  if (!navigator.mounted) return;
   switch (landing) {
     case AuthLanding.home:
-      ref.read(selectedTabProvider.notifier).set(kHomeTab);
-      Navigator.of(context).popUntil((route) => route.isFirst);
+      container.read(selectedTabProvider.notifier).set(kHomeTab);
+      navigator.popUntil((route) => route.isFirst);
     case AuthLanding.back:
-      Navigator.of(context).maybePop();
+      navigator.maybePop();
   }
 }

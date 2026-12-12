@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/backend.dart';
 import '../../core/theme/spacing.dart';
 import '../../core/utils/duration_format.dart';
 import '../../core/utils/figma_scale.dart';
@@ -28,6 +29,9 @@ import 'auth_repository.dart';
 /// Ten seconds is long enough for a bad connection and short enough that
 /// nobody wonders whether the button worked.
 const Duration kSignOutSaveTimeout = Duration(seconds: 10);
+
+/// What is said, where the action was, when the server cannot be reached.
+const String kSignOutNeedsConnection = 'Sign out needs a connection.';
 
 /// What the prompt says about a session that is about to be stopped.
 ///
@@ -131,10 +135,22 @@ Future<SignOutResult> runSignOut(
   void Function(bool busy)? busy,
   BlurSheetHandle? within,
 }) async {
-  final timer = ref.read(timerControllerProvider.notifier);
+  // Taken once, here. The sign-out blanks the page More was opened from,
+  // and with it the widget whose [ref] this is: after that the ref throws.
+  // The container does not.
+  final container = ProviderScope.containerOf(context, listen: false);
+  final timer = container.read(timerControllerProvider.notifier);
   // The card may have been paused from the Lock Screen since this
   // process last looked.
   await timer.sync();
+  if (!context.mounted) return (signedOut: false, error: null);
+
+  // BEFORE anything is signed out, stopped or thrown away: signing out
+  // ends by signing a fresh guest in, and that needs the server. Offline,
+  // the sign-out itself still worked — it is local — and the phone was
+  // left with nobody signed in.
+  final reachable = await container.read(connectionCheckProvider)();
+  if (!reachable) return (signedOut: false, error: kSignOutNeedsConnection);
   if (!context.mounted) return (signedOut: false, error: null);
 
   // Blank from before the sign-out until the guest's own data is in: no
@@ -144,12 +160,25 @@ Future<SignOutResult> runSignOut(
   // that wrote it — every way out, session or not: signed out, no pushes.
   // Briefly, as the presence record does: offline, it is deleted with the
   // account or replaced on the next sign-in.
-  Future<void> signOutNow() async {
-    await ref
-        .read(pushRegistrarProvider)
-        .unregister()
-        .timeout(kPresenceSignOutWait, onTimeout: () {});
-    await switchAccount(ref, () => ref.read(authRepositoryProvider).signOut());
+  //
+  // Never throws. A failure here is the fresh guest not arriving — the
+  // connection went between the check and the call — and it has a line of
+  // its own; the guest keeper goes on trying behind it.
+  Future<SignOutResult> signOutNow() async {
+    try {
+      await container
+          .read(pushRegistrarProvider)
+          .unregister()
+          .timeout(kPresenceSignOutWait, onTimeout: () {});
+      await switchAccountIn(
+        container,
+        () => container.read(authRepositoryProvider).signOut(),
+      );
+      return (signedOut: true, error: null);
+    } catch (e) {
+      debugPrint('SONDR sign-out error: ${e.runtimeType} :: $e');
+      return (signedOut: false, error: kSignOutNeedsConnection);
+    }
   }
 
   final clock = timer.clock;
@@ -157,12 +186,11 @@ Future<SignOutResult> runSignOut(
     // No session — but a card can still be left over from a launch that
     // was killed mid-session, and it names a task belonging to whoever
     // is leaving. Otherwise: sign out exactly as it always did.
-    await ref.read(liveActivityProvider).clear();
-    await signOutNow();
-    return (signedOut: true, error: null);
+    await container.read(liveActivityProvider).clear();
+    return signOutNow();
   }
 
-  final now = ref.read(nowProvider)();
+  final now = container.read(nowProvider)();
   final stop = await showSondrConfirm(
     context,
     title: 'Stop your session?',
@@ -195,12 +223,10 @@ Future<SignOutResult> runSignOut(
     // delete still queued when the account changes waits for that account
     // to come back, which a guest never does. Briefly — offline, the
     // record ages out on its own.
-    await ref
+    await container
         .read(presenceWriterProvider)
         .settle()
         .timeout(kPresenceSignOutWait, onTimeout: () {});
-    await signOutNow();
-    return (signedOut: true, error: null);
   } catch (e) {
     debugPrint('SONDR sign-out save error: ${e.runtimeType} :: $e');
     busy?.call(false);
@@ -209,4 +235,9 @@ Future<SignOutResult> runSignOut(
       error: "Couldn't save your session. Check your connection and try again.",
     );
   }
+  // Outside the save's own catch: by here the session IS saved, and a
+  // failure to sign out must never be reported as a failure to save it.
+  final result = await signOutNow();
+  if (!result.signedOut) busy?.call(false);
+  return result;
 }

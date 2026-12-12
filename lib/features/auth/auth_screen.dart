@@ -95,7 +95,13 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
       } else {
         // Blank until the account's own data is in: no frame of the
         // guest's is drawn over it.
-        await switchAccount(ref, () => auth.signInWithEmail(_email.text, _password.text));
+        // The guest is left behind, and whatever session it had going
+        // with it.
+        await switchAccount(
+          ref,
+          () => auth.signInWithEmail(_email.text, _password.text),
+          replacesGuest: true,
+        );
         if (!mounted) return;
         landAfterAuth(context, ref, widget.landing);
       }

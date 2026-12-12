@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/backend.dart';
 import '../../core/debug_flags.dart';
 import '../../core/debug_tools.dart';
 import '../../shared/blur_sheet.dart';
@@ -23,6 +24,10 @@ const String kDeleteAccountBody =
     'This permanently deletes your account, tracked time, photos, posts, '
     "comments and friends. It can't be undone.";
 const String kDeleteAccountConfirm = 'Delete account';
+
+/// Said in place of the question when the server cannot be reached.
+const String kDeleteNeedsConnection =
+    'Deleting your account needs a connection.';
 
 /// Asked before anything is deleted, never after.
 const String kPasswordPrompt = 'Enter your password to confirm';
@@ -193,11 +198,17 @@ Future<DeleteAccountOutcome> deleteAccount(
   WidgetRef ref, {
   BlurSheetHandle? within,
 }) async {
-  final auth = ref.read(authRepositoryProvider);
-  final erasure = ref.read(accountCascadeProvider);
+  // Taken once, here. Deleting ends in an account switch, which blanks the
+  // page More was opened from — and with it the widget whose [ref] this
+  // is. After that the ref throws; the container does not. This is what
+  // left a deleted account reported as a failure, its photo cache on the
+  // phone, and Home saying nothing.
+  final container = ProviderScope.containerOf(context, listen: false);
+  final auth = container.read(authRepositoryProvider);
+  final erasure = container.read(accountCascadeProvider);
   // The step and the code beside the sentence: for the test account
   // alone, as every debug-only line is.
-  final withCode = ref.read(debugToolsProvider);
+  final withCode = container.read(debugToolsProvider);
   if (erasure == null) {
     lastDeleteError = deleteErrorText(
       kDeleteAccountFailed,
@@ -207,6 +218,15 @@ Future<DeleteAccountOutcome> deleteAccount(
     return DeleteAccountOutcome.failed;
   }
   lastDeleteError = null;
+
+  // BEFORE the question, and before anything is deleted: every step below
+  // needs the server, and the last of them signs a fresh guest in. Offline
+  // there is nothing this could do but stop partway.
+  if (!await container.read(connectionCheckProvider)()) {
+    lastDeleteError = kDeleteNeedsConnection;
+    return DeleteAccountOutcome.failed;
+  }
+  if (!context.mounted) return DeleteAccountOutcome.cancelled;
 
   final yes = await showSondrConfirm(
     context,
@@ -233,39 +253,59 @@ Future<DeleteAccountOutcome> deleteAccount(
   // Which step is running, so a failure can name it. Nothing else needs
   // to know, which is why it is a local rather than a field.
   var step = DeleteStep.session;
+  // Whether the Auth user has gone. From then on there is no account to
+  // retry as, so nothing after it may be reported as "couldn't delete".
+  var userDeleted = false;
+  var photoUrls = <String>{};
   try {
     // Step 3. The card first, because discard() takes it down itself only
     // when there is a session to discard.
-    await ref.read(liveActivityProvider).clear();
-    await ref.read(timerControllerProvider.notifier).discard();
+    await container.read(liveActivityProvider).clear();
+    await container.read(timerControllerProvider.notifier).discard();
 
     // Step 4, then 5, then 6.
     step = DeleteStep.cascade;
-    final photoUrls = await erasure.run();
+    photoUrls = await erasure.run();
     // Blank from before the account goes until the fresh guest's own
     // data is in: no frame of the deleted account is drawn after it.
-    await switchAccount(ref, () async {
+    await switchAccountIn(container, () async {
       step = DeleteStep.deleteUser;
       await auth.deleteCurrentUser();
+      userDeleted = true;
       step = DeleteStep.signIn;
-      await auth.signInAnonymously();
+      try {
+        await auth.signInAnonymously();
+      } catch (e) {
+        // The account is gone; only its replacement is late. The guest
+        // keeper goes on trying, and nothing below waits for it.
+        debugPrint('SONDR delete: fresh guest not signed in (${e.runtimeType})');
+      }
     });
-    step = DeleteStep.caches;
-    await ref.read(localCachesProvider).clear(photoUrls);
-
-    lastDeleteError = null;
-    ref.read(homeNoticeProvider.notifier).say(kAccountDeleted);
-    return DeleteAccountOutcome.deleted;
   } catch (e) {
-    final code = deleteErrorCode(e) ?? '${e.runtimeType}';
-    debugPrint('SONDR delete account failed at ${step.label}: $code');
-    lastDeleteError = deleteErrorText(
-      kDeleteAccountFailed,
-      '${step.label}: $code',
-      withCode: withCode,
-    );
-    return DeleteAccountOutcome.failed;
+    if (!userDeleted) {
+      final code = deleteErrorCode(e) ?? '${e.runtimeType}';
+      debugPrint('SONDR delete account failed at ${step.label}: $code');
+      lastDeleteError = deleteErrorText(
+        kDeleteAccountFailed,
+        '${step.label}: $code',
+        withCode: withCode,
+      );
+      return DeleteAccountOutcome.failed;
+    }
+    debugPrint('SONDR delete: after the account went (${e.runtimeType})');
   }
+
+  // The account is gone. What is left is this phone's own copy of it, and
+  // the line that explains the empty screen — neither of which may turn a
+  // finished deletion into a reported failure.
+  try {
+    await container.read(localCachesProvider).clear(photoUrls);
+  } catch (e) {
+    debugPrint('SONDR delete: caches not cleared (${e.runtimeType})');
+  }
+  lastDeleteError = null;
+  container.read(homeNoticeProvider.notifier).say(kAccountDeleted);
+  return DeleteAccountOutcome.deleted;
 }
 
 enum _Proof { ok, cancelled, failed }

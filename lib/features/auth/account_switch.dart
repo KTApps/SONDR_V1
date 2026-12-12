@@ -13,6 +13,7 @@ import '../photos/photo_refresh.dart';
 import '../photos/photos_repository.dart';
 import '../profile/milestone_strip.dart';
 import '../tasks/tasks_providers.dart';
+import '../timer/timer_controller.dart';
 import 'auth_repository.dart';
 import 'profile_repository.dart';
 
@@ -140,15 +141,19 @@ final accountSwitchingProvider = Provider<bool>((ref) {
 /// Every provider that holds one account's data, told to let it go.
 /// Most follow the uid on their own; these are the ones that hold what
 /// they fetched, and the ones a stale read would be worst from.
-void invalidateAccountViews(WidgetRef ref) {
-  invalidatePhotoViews(ref);
+///
+/// Called from the container, by a provider's own ref: it runs once the
+/// account has changed, when the widget that started the change — and its
+/// ref — may already be gone.
+final accountViewsInvalidatorProvider = Provider<void Function()>((ref) => () {
+  invalidatePhotoViewsWith(ref);
   ref.invalidate(currentProfileProvider);
   ref.invalidate(milestoneStripProvider);
   ref.invalidate(tasksProvider);
   ref.invalidate(habitsProvider);
   ref.invalidate(friendshipsProvider);
   ref.invalidate(myNotificationsProvider);
-}
+});
 
 /// The blank a gated surface draws while the account changes hands.
 const Widget kAccountSwitchBlank = Scaffold(body: SizedBox.expand());
@@ -163,28 +168,82 @@ const Widget kAccountSwitchBlank = Scaffold(body: SizedBox.expand());
 /// has to catch up with it before anything is drawn. Where there is no
 /// auth object (the local backend, a test), the account on record is
 /// taken as it stands.
+///
+/// [replacesGuest] is for a sign-in that may leave the guest behind: if
+/// the account really did change, whatever session the guest had going is
+/// thrown away with them (see [endLeftoverSession]).
+///
+/// **[ref] is used once, at the top, and never after the first await.**
+/// The blank this starts takes the Profile page down, and with it the
+/// widget whose ref this is whenever the change was started from that
+/// page — More, the Apple button. A ref whose widget is gone throws, and
+/// did: after every sign-out, deletion and Apple sign-in begun there, the
+/// auth call landed and then everything after it was skipped. So the
+/// container is taken while the ref is alive, and everything else goes
+/// through [switchAccountIn].
 Future<T> switchAccount<T>(
   WidgetRef ref,
   Future<T> Function() change, {
   String? Function()? endsAs,
+  bool replacesGuest = false,
+}) => switchAccountIn(
+  ProviderScope.containerOf(ref.context, listen: false),
+  change,
+  endsAs: endsAs,
+  replacesGuest: replacesGuest,
+);
+
+/// [switchAccount], for a caller that already holds the container.
+Future<T> switchAccountIn<T>(
+  ProviderContainer container,
+  Future<T> Function() change, {
+  String? Function()? endsAs,
+  bool replacesGuest = false,
 }) async {
-  final notifier = ref.read(accountSwitchProvider.notifier);
-  notifier.begin(ref.read(currentUidProvider));
+  final notifier = container.read(accountSwitchProvider.notifier);
+  final fromUid = container.read(currentUidProvider);
+  notifier.begin(fromUid);
   try {
     final result = await change();
     // Apple links a guest in place as often as it switches accounts; either
     // way, "guest?" is asked again rather than left to the stream.
-    ref.read(authRefreshProvider.notifier).bump();
-    invalidateAccountViews(ref);
+    container.read(authRefreshProvider.notifier).bump();
+    container.read(accountViewsInvalidatorProvider)();
     final toUid = endsAs != null
         ? endsAs()
-        : (kUseFirebase && ref.read(firebaseInitializedProvider))
-            ? ref.read(authRepositoryProvider).currentUser?.uid
-            : ref.read(currentUidProvider);
+        : (kUseFirebase && container.read(firebaseInitializedProvider))
+            ? container.read(authRepositoryProvider).currentUser?.uid
+            : container.read(currentUidProvider);
+    if (replacesGuest && toUid != fromUid) await endLeftoverSession(container);
     notifier.changed(toUid);
     return result;
   } catch (e) {
     notifier.end();
     rethrow;
+  }
+}
+
+/// Throw away the session the account that just left had going — running
+/// or paused — with its Lock Screen card.
+///
+/// Signing out and deleting stop the session themselves. Signing INTO an
+/// account from a guest did not: the guest's paused session stayed, timed
+/// against a task the new account does not have, so Home showed "paused"
+/// with no Stop and no Start, the task selector locked, and the next
+/// launch restored it again. Not credited: the time was the guest's, and
+/// the guest has just been replaced.
+///
+/// Never throws: the sign-in has already happened.
+Future<void> endLeftoverSession(ProviderContainer container) async {
+  try {
+    final timer = container.read(timerControllerProvider.notifier);
+    // The stored session is the truth: it may have been resumed from the
+    // Lock Screen since this process last looked.
+    await timer.sync();
+    await timer.discard();
+    // The guest's task is not one the new account has.
+    container.read(selectedTaskIdProvider.notifier).clear();
+  } catch (e) {
+    debugPrint('SONDR leftover session not cleared: ${e.runtimeType}');
   }
 }

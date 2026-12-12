@@ -6,6 +6,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 
+import '../../core/backend.dart';
+
 /// The display name Apple hands back on the very first sign-in only (it returns
 /// the name exactly once). Carried out of [AuthRepository.signInWithApple] so
 /// the caller can seed the profile before the chance is gone.
@@ -130,11 +132,22 @@ class AuthRepository {
   }
 
   /// After a guest is upgraded in place: fetch the user again, which also
-  /// nudges `userChanges()`. Best effort — the link has landed whatever
-  /// this does, and callers bump `authRefreshProvider` regardless.
+  /// nudges `userChanges()`, then mint a NEW ID token.
+  ///
+  /// The token is what the rules read, and the one in hand was minted for
+  /// a guest: until it is replaced — up to an hour on its own — the rules
+  /// still see `firebase.sign_in_provider == 'anonymous'` and refuse the
+  /// very writes the account was made for. Forced, so the next write goes
+  /// out as an account.
+  ///
+  /// Best effort, each on its own — the link has landed whatever these do,
+  /// and callers bump `authRefreshProvider` regardless.
   Future<void> _refreshUser() async {
     try {
       await _auth.currentUser?.reload();
+    } catch (_) {}
+    try {
+      await _auth.currentUser?.getIdToken(true);
     } catch (_) {}
   }
 
@@ -324,17 +337,39 @@ class AuthRepository {
   /// A fresh guest, so the app always has a uid. The same thing sign-out
   /// does, minus the sign-out — by this point there is nothing to sign out
   /// of.
+  ///
+  /// Tried again, briefly, before it gives up: with nobody signed in the
+  /// app is on the in-memory backend. If it does give up it throws, and
+  /// the guest keeper (see `GuestKeeper`) goes on trying behind it.
   Future<void> signInAnonymously() async {
-    await _auth.signInAnonymously();
+    Object? last;
+    for (final wait in kGuestRetryWaits) {
+      if (wait > Duration.zero) await Future<void>.delayed(wait);
+      try {
+        await signInGuestOnce(_auth);
+        return;
+      } catch (e) {
+        last = e;
+      }
+    }
+    throw last!;
   }
 
   /// Sign out, then immediately start a fresh guest session so the app always
   /// has a uid and stays on the Firestore backend.
   Future<void> signOut() async {
     await _auth.signOut();
-    await _auth.signInAnonymously();
+    await signInAnonymously();
   }
 }
+
+/// The waits before each attempt at a fresh guest: at once, then twice
+/// more.
+const List<Duration> kGuestRetryWaits = [
+  Duration.zero,
+  Duration(seconds: 1),
+  Duration(seconds: 2),
+];
 
 final authRepositoryProvider =
     Provider<AuthRepository>((ref) => AuthRepository(FirebaseAuth.instance));

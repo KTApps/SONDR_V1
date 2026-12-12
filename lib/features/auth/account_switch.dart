@@ -172,6 +172,9 @@ Future<T> switchAccount<T>(
   notifier.begin(ref.read(currentUidProvider));
   try {
     final result = await change();
+    // Apple links a guest in place as often as it switches accounts; either
+    // way, "guest?" is asked again rather than left to the stream.
+    ref.read(authRefreshProvider.notifier).bump();
     invalidateAccountViews(ref);
     final toUid = endsAs != null
         ? endsAs()

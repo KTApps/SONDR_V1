@@ -120,12 +120,22 @@ class AuthRepository {
     final user = _auth.currentUser;
     if (user != null && user.isAnonymous) {
       await user.linkWithCredential(credential);
+      await _refreshUser();
     } else {
       await _auth.createUserWithEmailAndPassword(
         email: email.trim(),
         password: password,
       );
     }
+  }
+
+  /// After a guest is upgraded in place: fetch the user again, which also
+  /// nudges `userChanges()`. Best effort — the link has landed whatever
+  /// this does, and callers bump `authRefreshProvider` regardless.
+  Future<void> _refreshUser() async {
+    try {
+      await _auth.currentUser?.reload();
+    } catch (_) {}
   }
 
   /// Sign in to an existing email account (returning user).
@@ -194,6 +204,7 @@ class AuthRepository {
       }
     }
 
+    await _refreshUser();
     return AppleSignInResult(displayName: first.displayName);
   }
 

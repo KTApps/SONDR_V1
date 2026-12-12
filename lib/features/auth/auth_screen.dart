@@ -2,6 +2,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/backend.dart';
 import '../../core/theme/spacing.dart';
 import '../../core/utils/figma_scale.dart';
 import '../../shared/sondr_action.dart';
@@ -80,6 +81,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
     try {
       if (_signUp) {
         await auth.signUpWithEmail(_email.text, _password.text);
+        // A guest became an account in place: the uid did not change, so
+        // nothing that follows it re-reads. Ask "guest?" again now.
+        ref.read(authRefreshProvider.notifier).bump();
         if (!mounted) return;
         // A brand-new account never has a handle yet → straight to setup,
         // which carries the landing on to the end of the flow.

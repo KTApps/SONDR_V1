@@ -8,7 +8,7 @@ import {
 } from '@firebase/rules-unit-testing';
 import {
   Timestamp, arrayRemove, arrayUnion, collection, collectionGroup, deleteDoc, doc, getDoc, getDocs,
-  deleteField, increment, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where,
+  deleteField, increment, limit, orderBy, query, runTransaction, serverTimestamp, setDoc, updateDoc, where,
   writeBatch,
 } from 'firebase/firestore';
 
@@ -1170,6 +1170,94 @@ describe('giving up a handle', () => {
   });
 });
 
+describe('changing a handle, as ProfileRepository.claimHandle does it', () => {
+  /**
+   * The claim is one transaction: read the new handle, the profile and the
+   * old handle; create the new entry, delete the old one if the index
+   * still gives it to them, and name the new one in the profile. These run
+   * that exact transaction, as the client, against the live rules — the
+   * Dart suite's fake Firestore evaluates no rules at all.
+   */
+  class Taken extends Error {}
+
+  async function claim(db, uid, handle) {
+    const handleRef = doc(db, 'usernames/' + handle);
+    const profileRef = doc(db, 'users/' + uid + '/meta/profile');
+    await runTransaction(db, async (tx) => {
+      const existing = await tx.get(handleRef);
+      const profile = await tx.get(profileRef);
+      const alreadyMine = existing.exists() && existing.get('uid') === uid;
+      if (existing.exists() && !alreadyMine) throw new Taken();
+      const old = (profile.exists() && profile.get('username')) || '';
+      let release = null;
+      if (old && old !== handle) {
+        const oldRef = doc(db, 'usernames/' + old);
+        const held = await tx.get(oldRef);
+        if (held.exists() && held.get('uid') === uid) release = oldRef;
+      }
+      if (!alreadyMine) tx.set(handleRef, { uid });
+      if (release) tx.delete(release);
+      tx.set(profileRef, { username: handle, displayName: handle, createdAt: serverTimestamp() }, { merge: true });
+    });
+  }
+
+  async function holder(handle) {
+    let uid = null;
+    await seed(async (db) => {
+      const d = await getDoc(doc(db, 'usernames/' + handle));
+      uid = d.exists() ? d.get('uid') : null;
+    });
+    return uid;
+  }
+
+  beforeEach(async () => {
+    await env.clearFirestore();
+  });
+
+  it('a first claim passes the rules', async () => {
+    await assertSucceeds(claim(as(A), A, 'ada'));
+    assert.equal(await holder('ada'), A);
+  });
+
+  it('A then B: the move passes the rules, A is free and B is theirs', async () => {
+    await assertSucceeds(claim(as(A), A, 'ada'));
+    await assertSucceeds(claim(as(A), A, 'bea'));
+    assert.equal(await holder('ada'), null, 'the old handle was given back');
+    assert.equal(await holder('bea'), A);
+  });
+
+  it('and somebody else can then claim A', async () => {
+    await assertSucceeds(claim(as(A), A, 'ada'));
+    await assertSucceeds(claim(as(A), A, 'bea'));
+    await assertSucceeds(claim(as(C), C, 'ada'));
+    assert.equal(await holder('ada'), C);
+  });
+
+  it('a claim of a taken B fails and leaves A untouched', async () => {
+    await assertSucceeds(claim(as(C), C, 'bea'));
+    await assertSucceeds(claim(as(A), A, 'ada'));
+    await assert.rejects(claim(as(A), A, 'bea'), Taken);
+    assert.equal(await holder('ada'), A);
+    assert.equal(await holder('bea'), C);
+  });
+
+  it('re-claiming the handle held writes only the profile, and passes', async () => {
+    await assertSucceeds(claim(as(A), A, 'ada'));
+    await assertSucceeds(claim(as(A), A, 'ada'));
+    assert.equal(await holder('ada'), A);
+  });
+
+  it('the rules still refuse a transaction that would take somebody else\'s', async () => {
+    await seed(async (db) => { await setDoc(doc(db, 'usernames/cass'), { uid: C }); });
+    const db = as(A);
+    await assertFails(runTransaction(db, async (tx) => {
+      await tx.get(doc(db, 'usernames/cass'));
+      tx.delete(doc(db, 'usernames/cass'));
+    }));
+    assert.equal(await holder('cass'), C);
+  });
+});
+
 describe('what a leaving account may delete', () => {
   /**
    * The cascade runs on the client as the departing user, so every delete
@@ -1354,11 +1442,16 @@ describe('the queries a leaving account runs', () => {
     assert.equal(snap.size, 1);
   });
 
-  it('the handle to give back', async () => {
+  it('the handles to give back — every one the index holds under their uid', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'usernames/ada'), { uid: A });
+      await setDoc(doc(db, 'usernames/ada_was'), { uid: A });
+      await setDoc(doc(db, 'usernames/cass'), { uid: C });
+    });
     const snap = await assertSucceeds(
-      getDoc(doc(as(A), 'users/' + A + '/meta/profile')),
+      getDocs(query(collection(as(A), 'usernames'), where('uid', '==', A))),
     );
-    assert.equal(snap.data().username, 'ada');
+    assert.deepEqual(snap.docs.map((d) => d.id).sort(), ['ada', 'ada_was']);
   });
 
   it('their own friend mirror', async () => {
@@ -2081,6 +2174,10 @@ describe('deleting an account, end to end against the rules', () => {
       // This phone's push token.
       await setDoc(doc(db, 'users/' + ME + '/devices/tok-me'), { platform: 'ios', createdAt: 1, updatedAt: 1 });
       await setDoc(doc(db, 'usernames/ada'), { uid: ME });
+      // A handle an older build never gave back when they changed it.
+      await setDoc(doc(db, 'usernames/ada_was'), { uid: ME });
+      // Somebody else's, which must stay.
+      await setDoc(doc(db, 'usernames/cass'), { uid: FRIEND });
       await setDoc(doc(db, 'publicProfiles/' + ME), { handle: 'ada', hours: 3 });
       await setDoc(doc(db, 'publicProfiles/' + ME + '/friends/' + FRIEND), { since: 1 });
       await setDoc(doc(db, 'publicProfiles/' + FRIEND + '/friends/' + ME), { since: 1 });
@@ -2126,7 +2223,8 @@ describe('deleting an account, end to end against the rules', () => {
       where('authorUid', '==', uid), where('audience', 'array-contains', uid), orderBy('createdAt', 'desc')));
     const myPostIds = new Set(myPosts.docs.map((d) => d.id));
     const myComments = (await getDocs(query(collectionGroup(db, 'comments'), where('authorUid', '==', uid)))).docs;
-    const handle = (await getDoc(doc(db, 'users/' + uid + '/meta/profile'))).get('username') ?? '';
+    // Every handle the index holds under this uid, not only the profile's.
+    const handles = (await getDocs(query(collection(db, 'usernames'), where('uid', '==', uid)))).docs.map((d) => d.id);
 
     // Their inbox, then the notices they left elsewhere.
     for (const d of (await getDocs(collection(db, 'notifications/' + uid + '/items'))).docs) {
@@ -2173,7 +2271,7 @@ describe('deleting an account, end to end against the rules', () => {
     await deleteDoc(doc(db, 'publicProfiles/' + uid));
     await deleteDoc(doc(db, 'presence/' + uid));
     await deleteDoc(doc(db, 'invites/' + uid));
-    if (handle) await deleteDoc(doc(db, 'usernames/' + handle));
+    for (const h of handles) await deleteDoc(doc(db, 'usernames/' + h));
     for (const name of ['meta', 'tasks', 'habitDays', 'photos', 'collages', 'likes', 'hidden', 'sessions', 'devices']) {
       for (const d of (await getDocs(collection(db, 'users/' + uid + '/' + name))).docs) await deleteDoc(d.ref);
     }
@@ -2232,7 +2330,7 @@ describe('deleting an account, end to end against the rules', () => {
       for (const path of [
         'users/' + ME, 'users/' + ME + '/meta/profile', 'users/' + ME + '/tasks/t1',
         'users/' + ME + '/devices/tok-me',
-        'usernames/ada', 'publicProfiles/' + ME, 'publicProfiles/' + ME + '/friends/' + FRIEND,
+        'usernames/ada', 'usernames/ada_was', 'publicProfiles/' + ME, 'publicProfiles/' + ME + '/friends/' + FRIEND,
         'publicProfiles/' + FRIEND + '/friends/' + ME, 'friendships/' + pairId(ME, FRIEND),
         'invites/' + ME, 'presence/' + ME, 'posts/mine', 'posts/mine/likes/' + FRIEND, 'posts/mine/comments/theirs',
         'users/' + FRIEND + '/likes/mine', 'posts/theirs/likes/' + ME, 'users/' + ME + '/likes/theirs',
@@ -2250,6 +2348,7 @@ describe('deleting an account, end to end against the rules', () => {
       assert.equal((await getDocs(collection(db, 'posts/theirs/comments'))).size, 0);
       assert.equal((await getDoc(doc(db, 'notifications/' + OTHER + '/items/n4'))).exists(), true, 'not theirs to take');
       assert.equal((await getDoc(doc(db, 'presence/' + FRIEND))).exists(), true, 'the friend\'s session is theirs');
+      assert.equal((await getDoc(doc(db, 'usernames/cass'))).get('uid'), FRIEND, 'not theirs to give back');
     });
   });
 

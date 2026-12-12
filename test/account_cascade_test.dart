@@ -342,6 +342,15 @@ void main() {
       expect((await db.doc('posts/mine').get()).exists, isFalse);
     });
 
+    test('every handle it holds is free, not only the one its profile names', () async {
+      // Changed by an older build, which never gave the first one back.
+      await db.doc('usernames/ada_was').set({'uid': me});
+      await cascade.run();
+      expect((await db.doc('usernames/ada').get()).exists, isFalse);
+      expect((await db.doc('usernames/ada_was').get()).exists, isFalse);
+      expect((await db.doc('usernames/cass').get()).data(), {'uid': them});
+    });
+
     test('the handle is free for somebody else', () async {
       await cascade.run();
       expect((await db.doc('usernames/ada').get()).exists, isFalse);

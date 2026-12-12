@@ -58,8 +58,18 @@ class FirebaseShareBackend implements ShareBackend {
 
   @override
   Future<PostCheck> checkPost(String postId) async {
-    final doc = await _posts.doc(postId).get();
-    final data = doc.data();
+    final Map<String, dynamic>? data;
+    try {
+      data = (await _posts.doc(postId).get()).data();
+    } on FirebaseException catch (e) {
+      // A post that is not there is REFUSED, not answered "missing": the
+      // read rule looks for the reader in the post's audience, and there
+      // is no post. An author is always in their own post's audience, so a
+      // refusal of one's own post id can only mean it is not there. Any
+      // other failure (offline, say) is no answer, and is rethrown.
+      if (e.code != 'permission-denied') rethrow;
+      return PostCheck.missing;
+    }
     if (data == null) return PostCheck.missing;
     if (data['pending'] == true) return PostCheck.pending;
     final photos = data['photos'];
@@ -114,9 +124,25 @@ class FirebaseShareBackend implements ShareBackend {
   Future<void> setCover(String taskId, int milestoneHours, {String? coverUrl, String? thumbUrl, String? postId}) =>
       collages.setCover(taskId, milestoneHours, coverUrl: coverUrl, thumbUrl: thumbUrl, postId: postId);
 
+  /// The tags go in one write, and one write fails whole when any of its
+  /// photos has been deleted since the share began. The post is live by
+  /// now, so a photo that is gone is simply not tagged: the rest are, one
+  /// by one.
   @override
-  Future<void> markShared(List<String> photoIds, {String? postId}) =>
-      photos.markShared(photoIds, postId: postId);
+  Future<void> markShared(List<String> photoIds, {String? postId}) async {
+    try {
+      await photos.markShared(photoIds, postId: postId);
+    } on FirebaseException catch (e) {
+      if (e.code != 'not-found') rethrow;
+      for (final id in photoIds) {
+        try {
+          await photos.markShared([id], postId: postId);
+        } on FirebaseException catch (e) {
+          if (e.code != 'not-found') rethrow;
+        }
+      }
+    }
+  }
 
   @override
   Future<void> deleteFiles(List<String> paths) async {

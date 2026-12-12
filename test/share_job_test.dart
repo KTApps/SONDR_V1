@@ -112,8 +112,11 @@ void main() {
       expect(File('${jobDir('post-1').path}/0.jpg').existsSync(), isTrue);
       expect(File('${jobDir('post-1').path}/1.jpg').existsSync(), isTrue);
       expect(job.photos[2].localPath, shot.path, reason: 'the shot stays where it was written');
-      expect(File(job.coverLocalPath!).existsSync(), isTrue);
-      expect(File(job.thumbLocalPath!).existsSync(), isTrue);
+      // The record names its files; the folder is found afresh each launch.
+      expect(job.coverLocalPath, 'cover.jpg');
+      expect(job.thumbLocalPath, 'thumb.jpg');
+      expect(File('${jobDir('post-1').path}/${job.coverLocalPath}').existsSync(), isTrue);
+      expect(File('${jobDir('post-1').path}/${job.thumbLocalPath}').existsSync(), isTrue);
       expect(backend.downloads, 2, reason: 'the band photos, fetched once');
       // Nothing has gone up and nothing has been posted.
       expect(backend.uploads, isEmpty);
@@ -312,7 +315,7 @@ void main() {
       expect(((backend.posts['post-1']!['photos'] as List)[0] as Map)['url'], 'u0');
     });
 
-    test('a crash after the post is written: the post is complete, so at launch the record is cleared without a word', () async {
+    test('a crash after the post is written: the post is not written again, its linking is, and the record is cleared without a word', () async {
       final backend = withOriginals();
       final store = MemoryShareJobStore();
       // As persisted the moment the write was confirmed — and the post as
@@ -332,7 +335,12 @@ void main() {
       await r.resume();
       await settle(r, 'post-1');
       expect(backend.uploads, isEmpty);
-      expect(backend.calls, ['checkPost'], reason: 'nothing is run: the post is there and finished');
+      // The post is there and finished, so nothing of it is sent again —
+      // but the app was closed before the collage and the tags were
+      // written, and without them the milestone reads as never shared.
+      expect(backend.calls, ['checkPost', 'setCover', 'markShared']);
+      expect(backend.coverPosts, ['post-1']);
+      expect(backend.writes, isEmpty);
       expect(store.jobs, isEmpty);
       expect(r.states.value, isEmpty, reason: 'and nothing is said');
     });

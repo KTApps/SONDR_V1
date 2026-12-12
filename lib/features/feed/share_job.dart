@@ -172,6 +172,7 @@ class ShareJob {
     this.thumbStoragePath,
     this.bandSeconds,
     this.lastError,
+    this.discarded = false,
   });
 
   final String postId;
@@ -222,6 +223,12 @@ class ShareJob {
   /// Why the last attempt failed, as a short code, for the debug panel.
   final String? lastError;
 
+  /// The post was thrown away, and the record is kept for one thing only:
+  /// the new shot has not reached the private gallery yet, and its file
+  /// on the phone is the only copy. Never posted again; the shot is saved
+  /// at the next launch, and then the record and the file go.
+  final bool discarded;
+
   bool get isMilestone => type == PostType.milestone;
 
   ShareJobPhoto? get newShot => photos.where((p) => p.isNew).firstOrNull;
@@ -257,6 +264,7 @@ class ShareJob {
     String? thumbUrl,
     String? thumbStoragePath,
     String? lastError,
+    bool? discarded,
   }) => ShareJob(
     postId: postId,
     uid: uid ?? this.uid,
@@ -284,6 +292,17 @@ class ShareJob {
     thumbStoragePath: thumbStoragePath ?? this.thumbStoragePath,
     bandSeconds: bandSeconds,
     lastError: lastError ?? this.lastError,
+    discarded: discarded ?? this.discarded,
+  );
+
+  /// The same job with every file on the phone at [at] of where it was.
+  ShareJob withPaths(String Function(String path) at) => copyWith(
+    photos: [
+      for (final p in photos)
+        p.localPath == null ? p : p.copyWith(localPath: at(p.localPath!)),
+    ],
+    coverLocalPath: coverLocalPath == null ? null : at(coverLocalPath!),
+    thumbLocalPath: thumbLocalPath == null ? null : at(thumbLocalPath!),
   );
 
   Map<String, dynamic> toJson() => {
@@ -313,6 +332,7 @@ class ShareJob {
     'thumbStoragePath': ?thumbStoragePath,
     'bandSeconds': ?bandSeconds,
     'lastError': ?lastError,
+    if (discarded) 'discarded': true,
   };
 
   factory ShareJob.fromJson(Map<String, dynamic> m) => ShareJob(
@@ -348,6 +368,7 @@ class ShareJob {
     thumbStoragePath: m['thumbStoragePath'] as String?,
     bandSeconds: (m['bandSeconds'] as num?)?.toInt(),
     lastError: m['lastError'] as String?,
+    discarded: m['discarded'] == true,
   );
 
   /// Whether the job still needs a file on the phone that is not there.
@@ -696,6 +717,9 @@ class ShareJobRunner {
 
   final Set<String> _running = {};
   final Set<String> _cancelled = {};
+
+  /// The jobs thrown away whose shot is being saved privately right now.
+  final Set<String> _keeping = {};
   final Map<String, ShareTrace> _traces = {};
   bool _resuming = false;
 
@@ -728,10 +752,33 @@ class ShareJobRunner {
   Future<void> _persist(ShareJob job) {
     final done = (_persisting ?? Future<void>.value()).then((_) {
       if (_cancelled.contains(job.postId)) return Future<void>.value();
-      return store.save(job);
+      return _save(job);
     });
     _persisting = done.catchError((_) {});
     return done;
+  }
+
+  /// The record, written with its files by NAME. The app's folder is at a
+  /// different path after an update, so a full path kept from before
+  /// points at nothing; a name is looked for in the job's folder as it is
+  /// now. A file outside the folder keeps its path.
+  Future<void> _save(ShareJob job) async {
+    final dir = (await dirFor(job.postId)).path;
+    await store.save(job.withPaths((p) => nameShareFile(p, dir)));
+  }
+
+  /// A record as read, with its files where they are now: a name in the
+  /// job's folder; a full path from a build before — or from before the
+  /// folder moved — by its file name in the folder, when it is not where
+  /// it says.
+  Future<ShareJob> _located(ShareJob job) async {
+    final dir = (await dirFor(job.postId)).path;
+    return job.withPaths((p) => locateShareFile(p, dir));
+  }
+
+  Future<ShareJob?> _load(String postId) async {
+    final job = (await store.load()).where((j) => j.postId == postId).firstOrNull;
+    return job == null ? null : _located(job);
   }
 
   /// Share: the post is prepared on the phone — bytes, cover, thumbnail —
@@ -748,44 +795,61 @@ class ShareJobRunner {
       _traces.remove(job.postId);
       rethrow;
     }
-    await store.save(job);
+    await _save(job);
     unawaited(_run(job));
   }
 
   /// Every job left from before, looked at before it is run: one whose
-  /// post is there and finished is done, and is cleared without a word;
-  /// one that cannot be finished — nobody's, its files gone, its post
-  /// deleted — is thrown away with its partial uploads, and said once;
-  /// the rest run again from where they stopped.
+  /// post is there and finished has only its linking left — the collage
+  /// and the tags, which say on the owner's own pages that it was shared
+  /// — and that is run again, without a word; one that cannot be
+  /// finished — nobody's, its files gone, its post deleted — is thrown
+  /// away with its partial uploads, and said once; the rest run again
+  /// from where they stopped.
   Future<void> resume() async {
     if (_resuming) return;
     _resuming = true;
+    // What goes on behind the triage — a linking, a shot being saved —
+    // waited for only once every job has been looked at, so one that
+    // cannot reach the server holds nothing else up.
+    final rest = <Future<void>>[];
     try {
       // Records from before jobs were kept per account are nobody's.
       final legacy = await store.loadLegacy();
       for (final job in legacy) {
-        await _discard(job, 'obsolete record', check: null);
+        rest.add((await _discard(await _located(job), 'obsolete record', check: null)).rest);
       }
       if (legacy.isNotEmpty) await store.clearLegacy();
 
-      for (final job in await store.load()) {
-        if (_running.contains(job.postId)) continue;
+      for (final stored in await store.load()) {
+        if (_running.contains(stored.postId) || _keeping.contains(stored.postId)) continue;
+        final job = await _located(stored);
+        // Thrown away already, and kept for its shot alone.
+        if (job.discarded) {
+          rest.add((await _throwAway(job, files: false)).rest);
+          continue;
+        }
         final verdict = await triage(job);
         switch (verdict.kind) {
           case TriageKind.done:
-            await store.remove(job.postId);
-            await _deleteLocal(job);
+            // The post is there. What may not be is the linking, which
+            // comes after it: the app can be closed between the two.
+            // Every write of it is by id, so running it again is safe.
+            final linking = job.copyWith(step: ShareStep.posted, attempts: 0);
+            await _save(linking);
             _setState(job.postId, null);
-            debugPrint('SONDR share job ${job.postId}: post already complete, record cleared');
+            debugPrint('SONDR share job ${job.postId}: post already complete, linking run again');
+            rest.add(_run(linking));
           case TriageKind.discard:
-            await _discard(job, verdict.reason!, check: verdict.check);
+            rest.add((await _discard(job, verdict.reason!, check: verdict.check)).rest);
           case TriageKind.run:
             final fresh = job.copyWith(attempts: 0);
-            await store.save(fresh);
+            await _save(fresh);
             _setState(job.postId, const ShareJobState(ShareJobStatus.running));
             unawaited(_run(fresh));
         }
       }
+      await Future.wait(rest);
     } finally {
       _resuming = false;
     }
@@ -812,14 +876,17 @@ class ShareJobRunner {
 
   /// Thrown away: the record, the files on the phone, what went up, and
   /// a post a build before wrote at the moment of Share. Said once.
-  Future<void> _discard(ShareJob job, String reason, {required PostCheck? check}) async {
+  /// Returns what is still going on behind it — see [_throwAway].
+  Future<({Future<void> rest})> _discard(ShareJob job, String reason, {required PostCheck? check}) async {
     debugPrint('SONDR share job ${job.postId} discarded: $reason');
-    await store.remove(job.postId);
-    try {
-      await backend.deleteFiles(job.storagePaths(backend.uid));
-    } catch (e) {
-      debugPrint('SONDR share discard cleanup error: ${e.runtimeType}');
+    // What went up is taken down only when the post is known not to be
+    // there. A record that got as far as its uploads and was never
+    // checked is checked now; no answer is taken as "it may be".
+    var postThere = check == PostCheck.complete;
+    if (check == null && job.step.index >= ShareStep.uploaded.index) {
+      postThere = await _postThere(job.postId) != false;
     }
+    final thrown = await _throwAway(job, files: !postThere);
     if (check == PostCheck.pending) {
       try {
         await backend.deletePendingPost(job.postId);
@@ -827,8 +894,86 @@ class ShareJobRunner {
         debugPrint('SONDR share discard pending post error: ${e.runtimeType}');
       }
     }
-    await _deleteLocal(job);
     _setState(job.postId, ShareJobState(ShareJobStatus.discarded, lastError: reason));
+    return thrown;
+  }
+
+  /// Whether the job's post is there, finished; null when the server
+  /// would not say.
+  Future<bool?> _postThere(String postId) async {
+    try {
+      return await backend.checkPost(postId) == PostCheck.complete;
+    } catch (e) {
+      debugPrint('SONDR share job $postId: post check failed, ${e.runtimeType}');
+      return null;
+    }
+  }
+
+  /// Whether the new shot is still only on the phone, and mine to keep.
+  bool _shotToKeep(ShareJob job) {
+    final shot = job.newShot;
+    if (shot == null || shot.privateSaved || job.shotPhotoId == null) return false;
+    // Nobody's, or somebody else's: not this account's gallery.
+    if (job.uid != backend.uid) return false;
+    final path = shot.localPath;
+    return path != null && File(path).existsSync();
+  }
+
+  /// The new shot into the private gallery — the same save a share that
+  /// worked makes. False when it could not be made.
+  Future<bool> _keepShot(ShareJob job) async {
+    try {
+      final data = await File(job.newShot!.localPath!).readAsBytes();
+      await _savePrivately(job, data, (_) {});
+      return true;
+    } catch (e) {
+      debugPrint('SONDR share job ${job.postId}: shot not kept yet, ${e.runtimeType}');
+      return false;
+    }
+  }
+
+  /// A job's post attempt thrown away — and never the photo. [files]:
+  /// what went up for the post is taken down as well.
+  ///
+  /// The new shot exists nowhere but in the job's folder until its
+  /// private save lands, so that save is made FIRST, and only then are
+  /// the record and the files on the phone removed. When it cannot be
+  /// made — no connection — nothing on the phone is deleted: the record
+  /// stays, marked [ShareJob.discarded], and the next launch saves the
+  /// shot and clears it. It is never posted again.
+  ///
+  /// Returns once the post attempt is gone; [rest] finishes when the shot
+  /// is safe and the phone is cleared, or when the save has failed.
+  Future<({Future<void> rest})> _throwAway(ShareJob job, {required bool files}) async {
+    final id = job.postId;
+    final keep = _shotToKeep(job);
+    // A save already on its way must not land after this one.
+    await _persisting;
+    if (keep) {
+      await _save(job.copyWith(discarded: true));
+    } else {
+      await store.remove(id);
+    }
+    if (files) {
+      try {
+        await backend.deleteFiles(job.storagePaths(backend.uid));
+      } catch (e) {
+        debugPrint('SONDR share discard cleanup error: ${e.runtimeType}');
+      }
+    }
+    Future<void> finish() async {
+      _keeping.add(id);
+      try {
+        // Not saved: the file is the only copy, and stays.
+        if (keep && !await _keepShot(job)) return;
+        await store.remove(id);
+        await _deleteLocal(job);
+      } finally {
+        _keeping.remove(id);
+      }
+    }
+
+    return (rest: finish());
   }
 
   /// The feed has said that a job was discarded: nothing more to show.
@@ -843,19 +988,18 @@ class ShareJobRunner {
       for (final e in states.value.entries)
         if (e.value.status == ShareJobStatus.failed) e.key,
     ];
-    for (final id in failed) {
-      await cancel(id);
-    }
+    // Together: one whose shot cannot be saved yet holds no other up.
+    await Future.wait([for (final id in failed) cancel(id)]);
   }
 
   /// Try a failed job again from where it stopped — with its attempts
   /// back at nought, in the record as well as in hand, or the first
   /// stumble would end it.
   Future<void> retry(String postId) async {
-    final job = (await store.load()).where((j) => j.postId == postId).firstOrNull;
-    if (job == null || _running.contains(postId)) return;
+    final job = await _load(postId);
+    if (job == null || job.discarded || _running.contains(postId)) return;
     final fresh = job.copyWith(attempts: 0);
-    await store.save(fresh);
+    await _save(fresh);
     await _run(fresh);
   }
 
@@ -868,20 +1012,46 @@ class ShareJobRunner {
     await Future.wait([for (final id in failed) retry(id)]);
   }
 
-  /// The share is abandoned: stop the job, forget it, and take down what
-  /// it uploaded.
+  /// The share is abandoned: stop the job, forget the post it was making,
+  /// and take down what it uploaded for it.
+  ///
+  /// Never the photo: the new shot is saved privately before anything on
+  /// the phone is deleted (see [_throwAway]). And never a post that is
+  /// there: once the post is written its files are its own, so a job whose
+  /// post has landed is not thrown away at all — only its linking is left,
+  /// and that is run again.
   Future<void> cancel(String postId) async {
-    _cancelled.add(postId);
-    final job = (await store.load()).where((j) => j.postId == postId).firstOrNull;
-    await store.remove(postId);
+    final running = _running.contains(postId);
+    // Only a job that is running reads this; left behind for one that is
+    // not, it would stop the job's linking from ever being run again.
+    if (running) _cancelled.add(postId);
+    final job = await _load(postId);
     _setState(postId, null);
-    if (job != null) {
-      try {
-        await backend.deleteFiles(job.storagePaths(backend.uid));
-      } catch (e) {
-        debugPrint('SONDR share cancel cleanup error: ${e.runtimeType}');
-      }
-      await _deleteLocal(job);
+    if (job == null) {
+      await store.remove(postId);
+      return;
+    }
+    // The post may have landed without the record saying so — the write
+    // confirmed, the app closed before the step was kept — so a job that
+    // got as far as its uploads is asked about.
+    bool? postThere = false;
+    if (job.step.index >= ShareStep.uploaded.index) postThere = await _postThere(postId);
+    if (postThere == true || (postThere == null && job.step.index >= ShareStep.posted.index)) {
+      if (running) return;
+      final linking = job.copyWith(step: ShareStep.posted, attempts: 0);
+      await _save(linking);
+      // With no answer the linking waits for the next launch.
+      if (postThere == true) unawaited(_run(linking));
+      return;
+    }
+    // No answer: what went up is left where it is, in case it is a post's.
+    final thrown = await _throwAway(job, files: postThere == false);
+    // A running job's own uploads may be holding the connection; the shot
+    // is saved behind it.
+    if (running) {
+      unawaited(thrown.rest);
+    } else {
+      await thrown.rest;
     }
   }
 
@@ -911,12 +1081,21 @@ class ShareJobRunner {
           // uploads that landed stay landed — not from where this attempt
           // began.
           await _persisting;
-          final latest = (await store.load()).where((j) => j.postId == id).firstOrNull ?? job;
+          final latest = await _load(id) ?? job;
           final code = describeShareError(e);
           job = latest.copyWith(attempts: latest.attempts + 1, lastError: code);
-          await store.save(job);
+          await _save(job);
+          // The post is written: it IS posted, whatever happens to the
+          // linking after it. The line has said "Posted" and says nothing
+          // more — never "Couldn't post", whose Discard would be offered
+          // on a post that is live. The linking is tried again quietly,
+          // and what is left of it at the next launch.
+          final live = job.step.index >= ShareStep.posted.index;
+          if (live) _setState(id, null);
           if (job.attempts >= kShareAttempts) {
-            _setState(id, ShareJobState(ShareJobStatus.failed, attempts: job.attempts, lastError: code));
+            if (!live) {
+              _setState(id, ShareJobState(ShareJobStatus.failed, attempts: job.attempts, lastError: code));
+            }
             final trace = _traces[id];
             if (trace != null) {
               trace.mark('gave up: $e');
@@ -924,9 +1103,13 @@ class ShareJobRunner {
             }
             return;
           }
-          _setState(id, ShareJobState(ShareJobStatus.waiting, attempts: job.attempts, lastError: code));
+          if (!live) {
+            _setState(id, ShareJobState(ShareJobStatus.waiting, attempts: job.attempts, lastError: code));
+          }
           await Future<void>.delayed(backoff[(job.attempts - 1).clamp(0, backoff.length - 1)]);
-          _setState(id, ShareJobState(ShareJobStatus.running, attempts: job.attempts, lastError: code));
+          if (!live) {
+            _setState(id, ShareJobState(ShareJobStatus.running, attempts: job.attempts, lastError: code));
+          }
         }
       }
     } finally {
@@ -954,9 +1137,11 @@ class ShareJobRunner {
     }
 
     // The reads, alongside the uploads: who I am, and who my friends are.
-    final authorFuture = backend.author();
-    final audienceFuture = job.audience != null
-        ? Future.value(job.audience!)
+    // Only for a post still to be written: the linking alone needs neither.
+    final toPost = job.step.index < ShareStep.posted.index;
+    final authorFuture = toPost ? backend.author() : null;
+    final audienceFuture = !toPost || job.audience != null
+        ? Future.value(job.audience ?? const <String>[])
         : backend.audience();
 
     if (job.step.index < ShareStep.uploaded.index) {
@@ -967,7 +1152,7 @@ class ShareJobRunner {
 
     if (job.step.index < ShareStep.posted.index) {
       _checkCancelled(job.postId);
-      final author = await authorFuture;
+      final author = await authorFuture!;
       // The friends are decided and kept BEFORE the write, so a rerun
       // after a crash between the two reaches the same people.
       final audience = await audienceFuture;
@@ -977,6 +1162,7 @@ class ShareJobRunner {
       // which writes their notices when the post lands (functions/src/
       // milestone.ts) — in one batch here, the rules' 20 lookups capped
       // a milestone at 19 friends.
+      _checkCancelled(job.postId);
       await backend.createPost(job, job.document(uid, author, audience));
       trace?.mark('post written');
       trace?.friendsCanSee();
@@ -1265,6 +1451,22 @@ class ShareJobRunner {
       if (dir.existsSync()) dir.deleteSync(recursive: true);
     } catch (_) {}
   }
+}
+
+/// A job's file as the record keeps it: its name, when it is in the job's
+/// folder [dir]; where it is, when it is anywhere else.
+String nameShareFile(String path, String dir) =>
+    path.startsWith('$dir/') ? path.substring(dir.length + 1) : path;
+
+/// Where a file the record names is now. A name is in the job's folder
+/// [dir]. A full path is believed while the file is there; when it is not
+/// — the app's folder moves when the app is updated — the file is looked
+/// for by its name in the folder.
+String locateShareFile(String path, String dir) {
+  if (!path.startsWith('/')) return '$dir/$path';
+  if (File(path).existsSync()) return path;
+  final moved = '$dir/${path.split('/').last}';
+  return File(moved).existsSync() ? moved : path;
 }
 
 /// What the launch triage decided.

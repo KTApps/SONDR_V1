@@ -150,20 +150,44 @@ class CollagesRepository {
 
   /// Record the cover and the thumbnail the milestone was shared with on
   /// its collage, so the owner's own surfaces show the same images their
-  /// friends see. A milestone with no collage doc has nothing to hang them
-  /// on and is left alone: a cover-only doc would read as a collage with
-  /// no photos.
+  /// friends see — and the post, which is what says it was shared.
+  ///
+  /// A milestone with no collage doc — one crossed where nothing composed
+  /// it — is given one when [compose] is passed: the record a crossing
+  /// would have made, its photos [compose]'s, dated [reachedAt]. Without
+  /// one a share had nothing to be written on, and the milestone went on
+  /// offering Share after every share. Without [compose] (the linking of
+  /// older shares) a milestone with no doc is left alone, as before.
   Future<void> setCover(
     String taskId,
     int milestoneHours, {
     String? coverUrl,
     String? thumbUrl,
     String? postId,
+    Future<List<String>> Function()? compose,
+    DateTime? reachedAt,
   }) async {
     final ref = _col.doc(Collage.docId(taskId, milestoneHours));
     final existing = await ref.get();
-    if (!existing.exists) return;
     if (coverUrl == null && thumbUrl == null && postId == null) return;
+    if (!existing.exists) {
+      if (compose == null) return;
+      // Merged, so a compose landing beside it keeps the link, and this
+      // keeps its photos.
+      await ref.set({
+        'taskId': taskId,
+        'milestoneHours': milestoneHours,
+        'photoIds': await compose(),
+        'edited': false,
+        'createdAt': reachedAt == null
+            ? FieldValue.serverTimestamp()
+            : Timestamp.fromDate(reachedAt),
+        'coverUrl': ?coverUrl,
+        'thumbUrl': ?thumbUrl,
+        'postId': ?postId,
+      }, SetOptions(merge: true));
+      return;
+    }
     await ref.update({
       'coverUrl': ?coverUrl,
       'thumbUrl': ?thumbUrl,
@@ -203,11 +227,11 @@ final collagesRepositoryProvider = Provider<CollagesRepository?>((ref) {
   return CollagesRepository(db: FirebaseFirestore.instance, uid: uid);
 });
 
-/// The user's collages for display — newest first, and only those that actually
-/// have photos (a zero-capture milestone composes an empty collage worth
-/// nothing to browse). Empty on the local backend. Backs the profile Milestones
-/// doorway and the collages screen.
-final collagesListProvider =
+/// Every collage record, newest first — the ones with no photos included.
+/// A milestone with no photos has nothing to browse, but its record is
+/// still where its share is written: "Your work" reads these, so such a
+/// milestone, once shared, reads as shared. Empty on the local backend.
+final collageRecordsProvider =
     FutureProvider.autoDispose<List<Collage>>((ref) async {
   // Kept once fetched: refreshed explicitly by invalidatePhotoViews on every
   // write, so a disposal would catch nothing — only cost a re-fetch, and an
@@ -215,7 +239,7 @@ final collagesListProvider =
   ref.keepAlive();
   final repo = ref.watch(collagesRepositoryProvider);
   if (repo == null) return const [];
-  final all = await localFirst<List<Collage>>(
+  return localFirst<List<Collage>>(
     ref,
     read: (source) => repo.allCollagesFrom(source: source),
     isEmpty: (v) => v.isEmpty,
@@ -224,6 +248,16 @@ final collagesListProvider =
       [for (final c in b) '${c.id}:${c.photoIds.join(',')}'],
     ),
   );
+});
+
+/// The user's collages for display — newest first, and only those that actually
+/// have photos (a zero-capture milestone composes an empty collage worth
+/// nothing to browse). Empty on the local backend. Backs the profile Milestones
+/// doorway and the collages screen.
+final collagesListProvider =
+    FutureProvider.autoDispose<List<Collage>>((ref) async {
+  ref.keepAlive(); // refreshed by invalidatePhotoViews, never disposed
+  final all = await ref.watch(collageRecordsProvider.future);
   return [for (final c in all) if (c.photoIds.isNotEmpty) c];
 });
 

@@ -6,6 +6,7 @@ import 'package:sondr/core/backend.dart';
 import 'package:sondr/core/theme/app_theme.dart';
 import 'package:sondr/core/theme/greyscale_tokens.dart';
 import 'package:sondr/core/utils/figma_scale.dart';
+import 'package:sondr/features/feed/firebase_share_backend.dart' show sharingMilestonesProvider;
 import 'package:sondr/features/feed/milestone_hints.dart';
 import 'package:sondr/features/feed/models/comment.dart';
 import 'package:sondr/features/feed/models/post.dart';
@@ -117,6 +118,7 @@ void main() {
     String? taskId,
     double textScale = 1.0,
     bool viaButton = false,
+    Set<String> sharing = const {},
   }) async {
     tester.view.physicalSize = const Size(390 * 3, 844 * 3);
     tester.view.devicePixelRatio = 3;
@@ -137,6 +139,7 @@ void main() {
           currentUidProvider.overrideWithValue('me'),
           tasksProvider.overrideWith(() => _StubTasks(tasks)),
           workDataProvider.overrideWith((ref) async => d),
+          sharingMilestonesProvider.overrideWithValue(sharing),
           latestCommentsProvider.overrideWith((ref, id) async => id == 'p3' ? comments : const <Comment>[]),
           photoDeleterProvider.overrideWithValue(deleter),
           milestoneHintsProvider.overrideWithValue(MemoryMilestoneHints(const MilestoneHintState(tapped: true))),
@@ -481,6 +484,28 @@ void main() {
       expect(tester.widget<MilestoneCard>(find.byType(MilestoneCard)).preview, isTrue);
     });
 
+    testWidgets('a milestone with a share in hand: no Share, and not "Only you" — See the photos and Close', (tester) async {
+      final unposted = Collage(taskId: 'golf', milestoneHours: 20, photoIds: [g1.id, g2.id], edited: false);
+      await open(tester, with_: data(collage: unposted), sharing: {'golf|20'});
+      await tester.scrollUntilVisible(milestone(), 300, scrollable: find.byType(Scrollable).first);
+      await tester.tap(milestone());
+      await tester.pumpAndSettle();
+      expect(find.text('Share'), findsNothing);
+      expect(find.text(kOnlyYou), findsNothing);
+      expect(find.text(kSeeThePhotos), findsOneWidget);
+      expect(find.text('Close'), findsOneWidget);
+    });
+
+    testWidgets('a share in hand for another milestone hides nothing here', (tester) async {
+      final unposted = Collage(taskId: 'golf', milestoneHours: 20, photoIds: [g1.id, g2.id], edited: false);
+      await open(tester, with_: data(collage: unposted), sharing: {'golf|40', 'piano|20'});
+      await tester.scrollUntilVisible(milestone(), 300, scrollable: find.byType(Scrollable).first);
+      await tester.tap(milestone());
+      await tester.pumpAndSettle();
+      expect(find.text('Share'), findsOneWidget);
+      expect(find.text(kOnlyYou), findsOneWidget);
+    });
+
     testWidgets("Edit opens today's Edit, unchanged: remove photos, keep at least one", (tester) async {
       await open(tester);
       await tester.scrollUntilVisible(milestone(), 300, scrollable: find.byType(Scrollable).first);
@@ -573,7 +598,7 @@ void main() {
         tasksProvider.overrideWith(() => _StubTasks(tasks)),
         photosRepositoryProvider.overrideWithValue(photos),
         collagesRepositoryProvider.overrideWithValue(collagesRepo),
-        collagesListProvider.overrideWith((ref) async => [sharedCollage]),
+        collageRecordsProvider.overrideWith((ref) async => [sharedCollage]),
         postsRepositoryProvider.overrideWithValue(_Posts([p3], fromServer: true)),
       ]);
       addTearDown(container.dispose);
@@ -591,7 +616,7 @@ void main() {
         tasksProvider.overrideWith(() => _StubTasks(tasks)),
         photosRepositoryProvider.overrideWithValue(photos),
         collagesRepositoryProvider.overrideWithValue(collagesRepo),
-        collagesListProvider.overrideWith((ref) async => [sharedCollage]),
+        collageRecordsProvider.overrideWith((ref) async => [sharedCollage]),
         postsRepositoryProvider.overrideWithValue(_Posts(const [], fromServer: false)),
       ]);
       addTearDown(container.dispose);

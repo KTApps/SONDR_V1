@@ -225,6 +225,31 @@ void main() {
       expect(find.byKey(kShareReviewCaptionKey), findsNothing);
       expect(find.text('Keep'), findsOneWidget);
     });
+
+    testWidgets('a milestone already shared, or being shared: "Already shared", Keep alone', (tester) async {
+      tester.view.physicalSize = const Size(w * 3, h * 3);
+      tester.view.devicePixelRatio = 3.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: const MilestoneFinalLookScreen(
+              photos: [PostPhoto(url: 'assets/mock/sample1.jpg', storagePath: '')],
+              milestoneHours: 20,
+              taskName: 'Spanish',
+              handle: 'cass',
+              alreadyShared: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(kAlreadySharedCopy), findsOneWidget);
+      expect(find.text('Share'), findsNothing);
+      expect(find.byKey(kShareReviewCaptionKey), findsNothing);
+      expect(find.text('Keep'), findsOneWidget);
+    });
   });
 
   group('the ways out', () {

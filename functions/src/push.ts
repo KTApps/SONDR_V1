@@ -1,4 +1,4 @@
-import { Timestamp, type Firestore } from "firebase-admin/firestore";
+import { Timestamp, type DocumentSnapshot, type Firestore } from "firebase-admin/firestore";
 
 /**
  * One notice → at most one push, to its own recipient's phones only.
@@ -187,6 +187,109 @@ export async function claim(
   });
 }
 
+/**
+ * Whose phone a token is: `_pushTokens/{token}` = `{uid}`, server-only (no
+ * client rule matches it), kept by [recordOwner] from the device documents
+ * themselves.
+ *
+ * A token names a phone, not an account. Signing out takes the phone off
+ * the account, but a sign-out that never reached the server — an old
+ * build, no signal, the app deleted — leaves users/{A}/devices/{token}
+ * behind, and the next person to sign in on that phone was shown A's
+ * pushes. Device documents are named by their token and carry no field
+ * to look one up by, so "is this token on another account too" cannot be
+ * asked of them without an index and a field no existing document has.
+ * This record is that answer, at one read per token.
+ *
+ * It is a pointer, never the verdict: [ownTokens] reads the document it
+ * points at before dropping anything, so a record that is missing, late
+ * or wrong sends as before — it cannot cost an owner their push.
+ */
+export const OWNERS = "_pushTokens";
+
+/**
+ * When a device document was last touched by its phone. The app writes
+ * `updatedAt` on every launch; a document without one (written by hand,
+ * or by something older than the field) is the oldest there is, so it
+ * never outranks one that has it, and two without it are equals — and
+ * equals both send.
+ */
+export function touchedAt(device: DocumentSnapshot): number {
+  const at = device.get("updatedAt");
+  return at instanceof Timestamp ? at.toMillis() : 0;
+}
+
+export type OwnerOutcome = "owner" | "kept" | "released" | "none";
+
+/**
+ * A device document was written or deleted: keep the token's owner record
+ * true. Everything is read afresh in one transaction, not taken from the
+ * event, because events arrive in no promised order.
+ *
+ *  - The document is there and the token has no owner, or its owner's
+ *    document has gone, or this one is the newer: this account owns it.
+ *  - The document has gone and this account owned the token: nobody does.
+ */
+export async function recordOwner(db: Firestore, uid: string, token: string): Promise<OwnerOutcome> {
+  const deviceRef = db.doc(`users/${uid}/devices/${token}`);
+  const ownerRef = db.doc(`${OWNERS}/${token}`);
+  return db.runTransaction(async (tx) => {
+    const [device, owner] = await Promise.all([tx.get(deviceRef), tx.get(ownerRef)]);
+    const held = owner.get("uid") as string | undefined;
+    if (!device.exists) {
+      if (held !== uid) return "none" as const;
+      tx.delete(ownerRef);
+      return "released" as const;
+    }
+    // The launch-after-launch case: nothing to write.
+    if (held === uid) return "kept" as const;
+    if (held) {
+      const theirs = await tx.get(db.doc(`users/${held}/devices/${token}`));
+      if (theirs.exists && touchedAt(theirs) >= touchedAt(device)) return "kept" as const;
+    }
+    tx.set(ownerRef, { uid });
+    return "owner" as const;
+  });
+}
+
+/**
+ * The recipient's tokens that are still the recipient's. One that is also
+ * on another account, with a NEWER `updatedAt` there, has moved on: this
+ * account's copy is deleted and nothing is sent to it. A copy that is the
+ * newest, or as new, is sent to as ever, and the other account's copy is
+ * left for that account's own next notice to clear.
+ *
+ * Costs one read per token (one round trip for them all), and one more
+ * for a token whose record names somebody else. Any failure keeps the
+ * token: a push to a phone that has moved on is the old fault, a push
+ * dropped for its owner would be a new one.
+ */
+export async function ownTokens(db: Firestore, recipientUid: string, devices: DocumentSnapshot[]): Promise<string[]> {
+  let owners: DocumentSnapshot[];
+  try {
+    owners = await db.getAll(...devices.map((d) => db.doc(`${OWNERS}/${d.id}`)));
+  } catch (e) {
+    console.error("push owners unread", e);
+    return devices.map((d) => d.id);
+  }
+  const mine = await Promise.all(
+    devices.map(async (device, i) => {
+      const held = owners[i].get("uid") as unknown;
+      if (typeof held !== "string" || held === recipientUid) return true;
+      try {
+        const theirs = await db.doc(`users/${held}/devices/${device.id}`).get();
+        if (!theirs.exists || touchedAt(theirs) <= touchedAt(device)) return true;
+        await device.ref.delete();
+        return false;
+      } catch (e) {
+        console.error("push owner unchecked", e);
+        return true;
+      }
+    }),
+  );
+  return devices.filter((_, i) => mine[i]).map((d) => d.id);
+}
+
 function reaches(audience: unknown, uid: string): boolean {
   return Array.isArray(audience) && audience.includes(uid);
 }
@@ -247,10 +350,14 @@ export async function handleNotice(
   const devices = await db.collection(`users/${recipientUid}/devices`).get();
   if (devices.empty) return "skip:no-devices";
 
+  // Before the claim: a recipient whose every phone has moved on to
+  // another account has no phones, and nothing is recorded for them.
+  const tokens = await ownTokens(db, recipientUid, devices.docs);
+  if (tokens.length === 0) return "skip:no-devices";
+
   const claimed = await claim(db, type, recipientUid, notice, now);
   if (claimed !== "ok") return claimed;
 
-  const tokens = devices.docs.map((d) => d.id);
   const data: Record<string, string> = { type };
   if (notice.postId) data.postId = notice.postId;
   if (notice.commentId) data.commentId = notice.commentId;

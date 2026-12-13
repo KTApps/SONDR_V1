@@ -3,10 +3,10 @@ import { getFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { logger } from "firebase-functions";
 import { defineString } from "firebase-functions/params";
-import { onDocumentCreated } from "firebase-functions/v2/firestore";
+import { onDocumentCreated, onDocumentWritten } from "firebase-functions/v2/firestore";
 
 import { fanOutMilestone } from "./milestone";
-import { handleNotice, type Notice, type PushSender } from "./push";
+import { handleNotice, recordOwner, type Notice, type PushSender } from "./push";
 import { adminsOf, handleReport, type Report } from "./report";
 
 initializeApp();
@@ -92,6 +92,21 @@ export const pushOnNotice = onDocumentCreated(
     );
     logger.info("push", { outcome, type: snap.get("type") });
     await recordOutcome(`${event.params.uid}_${event.params.id}`, outcome);
+  },
+);
+
+/**
+ * A phone's token written to an account, touched, or taken off it: whose
+ * phone that token is now (see OWNERS in push.ts). The app touches the
+ * document on every launch, so a phone registered before this existed is
+ * recorded the next time it opens — nothing to backfill.
+ */
+export const pushTokenOwner = onDocumentWritten(
+  { document: "users/{uid}/devices/{token}", region: REGION },
+  async (event) => {
+    const outcome = await recordOwner(getFirestore(), event.params.uid, event.params.token);
+    logger.info("push token owner", { outcome });
+    await recordOutcome(`owner_${event.params.uid}_${event.params.token}`, outcome);
   },
 );
 

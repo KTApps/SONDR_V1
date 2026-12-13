@@ -19,6 +19,12 @@ const Map<int, List<String>> kWhatsNewNotes = {
     'Tap a day on your calendar, or choose a task to see its days.',
     'Your milestones and photos are one page now, with what friends said.',
   ],
+  // Someone on 114 to 118 sees this line alone. Someone coming from 107 has
+  // six to see and room for five: newest build first, so this line leads,
+  // 114's first four follow in their order, and 114's last gives way.
+  119: [
+    'Swipe left or right to move between Home, Posts and Profile.',
+  ],
 };
 
 /// The most lines "What's new" shows, however many builds were skipped.

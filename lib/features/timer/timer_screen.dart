@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../shared/sideways_drag.dart';
 
 import '../../core/backend.dart';
 import '../../core/debug_tools.dart';
@@ -334,7 +335,10 @@ class _TimerScreenState extends ConsumerState<TimerScreen>
                 // a thumb's width so the smallest text size is still
                 // reachable; it comes nowhere near the inner ring's band,
                 // which keeps Habits.
-                center: GestureDetector(
+                //
+                // Its sideways swipe is its own, never a tab swipe — in a
+                // paused session too, when the handler below is away.
+                center: OwnsSidewaysDrag(child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   // A session's figure has no window to change.
                   onTap: tasks.isEmpty || timer.isActive
@@ -362,7 +366,7 @@ class _TimerScreenState extends ConsumerState<TimerScreen>
                       now: now,
                     ),
                   ),
-                ),
+                )),
               ),
             ),
           ),

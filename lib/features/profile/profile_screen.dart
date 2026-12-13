@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/backend.dart';
 import '../../core/theme/greyscale_tokens.dart';
 import '../../core/theme/spacing.dart';
 import '../../core/utils/figma_scale.dart';
@@ -8,6 +10,7 @@ import '../debug/position_readout.dart';
 import '../../shared/cached_photo.dart';
 import '../../shared/ring/progress_ring.dart';
 import '../../shared/ring/ring_metrics.dart';
+import '../../shared/sideways_drag.dart';
 import '../auth/account_screen.dart';
 import '../auth/account_switch.dart';
 import '../auth/guest_prompts.dart';
@@ -18,6 +21,7 @@ import '../friends/friends_screen.dart';
 import '../habits/habits_providers.dart';
 import '../feed/widgets/milestone_cover.dart';
 import '../photos/your_work_screen.dart';
+import '../shell/main_shell.dart';
 import '../photos/models/photo.dart';
 import '../photos/photos_repository.dart';
 import '../photos/photo_viewer_sets.dart';
@@ -177,7 +181,8 @@ class ProfileScreen extends ConsumerWidget {
         child: SafeArea(
         // The viewport, measured. Everything about where the fold falls comes
         // from this number rather than from a guess about the device.
-        child: LayoutBuilder(
+        child: GuestScrollHint(
+          child: LayoutBuilder(
           builder: (context, viewport) {
             // The pin exists to put the ring labels on Home's line. With no
             // ring row there is no label to pin, and pinning anyway is what
@@ -263,7 +268,11 @@ class ProfileScreen extends ConsumerWidget {
                         SizedBox(height: _kBreak * scale),
                         const _Gutter(child: _Hairline()),
                         SizedBox(height: _kUnderHairline * scale),
-                        _TasksInProgress(tasks: tasks),
+                        // The last thing on the first screen: what the
+                        // guest's hint has to stand clear of.
+                        GuestScrollHintClearOf(
+                          child: _TasksInProgress(tasks: tasks),
+                        ),
                         SizedBox(height: kProfileTabClearance * scale),
                       ],
                     ),
@@ -279,6 +288,212 @@ class ProfileScreen extends ConsumerWidget {
           },
         ),
         ),
+        ),
+      ),
+    );
+  }
+}
+
+/// What a guest reads at the foot of their Profile.
+const String kGuestScrollHint = 'Scroll down to create your account';
+const Key kGuestScrollHintKey = Key('guest-scroll-hint');
+
+/// How far the hint's baseline stands above the top of the tab names.
+const double kGuestScrollHintRise = 24;
+
+/// Scrolled further than this, the hint has said what it had to.
+const double kGuestScrollHintReach = 8;
+
+const Duration kGuestScrollHintFade = Duration(milliseconds: 200);
+
+/// A guest's Profile says where the account is: one line over the foot of
+/// the page, there while the page is at its top and gone once it is scrolled.
+///
+/// Over the page, not in it. The first screen is composed to the point — its
+/// last line clears the foot by [kProfileTabClearance] — and a line added to
+/// the column would move every pin on it. So it is laid over the scroll view
+/// and takes no touches, and where the page's own last line already reaches
+/// the place it would stand, it is not shown at all: that line's block is
+/// whatever the page wraps in [GuestScrollHintClearOf], measured after
+/// layout rather than assumed.
+///
+/// Placed against the tab names, which are the next thing down: its
+/// baseline is [kGuestScrollHintRise] above their top at every text size.
+class GuestScrollHint extends ConsumerStatefulWidget {
+  const GuestScrollHint({super.key, required this.child});
+
+  /// The page: a vertical scroll view somewhere inside.
+  final Widget child;
+
+  @override
+  ConsumerState<GuestScrollHint> createState() => _GuestScrollHintState();
+}
+
+/// Marks the last thing on the first screen, which the hint must stand
+/// clear of. Inside a [GuestScrollHint]; anywhere else it is just its child.
+class GuestScrollHintClearOf extends StatelessWidget {
+  const GuestScrollHintClearOf({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = context.dependOnInheritedWidgetOfExactType<_GuestScrollHintScope>();
+    return scope == null
+        ? child
+        : _PaintProbe(key: scope.above, onPaint: scope.moved, child: child);
+  }
+}
+
+class _GuestScrollHintScope extends InheritedWidget {
+  const _GuestScrollHintScope({
+    required this.above,
+    required this.moved,
+    required super.child,
+  });
+
+  final GlobalKey above;
+  final VoidCallback moved;
+
+  @override
+  bool updateShouldNotify(_GuestScrollHintScope old) =>
+      above != old.above || moved != old.moved;
+}
+
+/// Says when its child has been painted — which is every time it could have
+/// moved. The block the hint stands clear of is pushed down by things that
+/// arrive on their own and rebuild nothing here (the milestone strip, once
+/// its photos are in), so a measurement taken on build alone goes stale.
+class _PaintProbe extends SingleChildRenderObjectWidget {
+  const _PaintProbe({super.key, required this.onPaint, required super.child});
+
+  final VoidCallback onPaint;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderPaintProbe(onPaint);
+
+  @override
+  void updateRenderObject(BuildContext context, covariant RenderObject renderObject) {
+    (renderObject as _RenderPaintProbe).onPaint = onPaint;
+  }
+}
+
+class _RenderPaintProbe extends RenderProxyBox {
+  _RenderPaintProbe(this.onPaint);
+
+  VoidCallback onPaint;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    onPaint();
+  }
+}
+
+class _GuestScrollHintState extends ConsumerState<GuestScrollHint> {
+  final GlobalKey _hint = GlobalKey();
+  final GlobalKey _above = GlobalKey();
+
+  /// How far the page is scrolled.
+  double _scrolled = 0;
+
+  /// Whether the hint stands clear of the page's last line. False until it
+  /// has been measured, so it fades in where it fits and never flashes
+  /// where it does not.
+  bool _clear = false;
+
+  bool _onScroll(ScrollNotification n) {
+    // The page's own scroll: not a strip's inside it.
+    if (n.depth != 0 || n.metrics.axis != Axis.vertical) return false;
+    final was = _scrolled > kGuestScrollHintReach;
+    _scrolled = n.metrics.pixels;
+    if (was != (_scrolled > kGuestScrollHintReach)) setState(() {});
+    return false;
+  }
+
+  bool _measuring = false;
+
+  /// After this frame, once: called from build and from paint alike.
+  void _measureSoon() {
+    if (_measuring) return;
+    _measuring = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _measuring = false;
+      _measure();
+    });
+  }
+
+  void _measure() {
+    if (!mounted || !ref.read(isGuestProvider)) return;
+    final me = context.findRenderObject();
+    final above = _above.currentContext?.findRenderObject();
+    final hint = _hint.currentContext?.findRenderObject();
+    if (me is! RenderBox || above is! RenderBox || hint is! RenderBox) return;
+    if (!above.hasSize || !hint.hasSize) return;
+    // Where the last line ends with the page at its top, wherever it is now.
+    final end = above.localToGlobal(Offset(0, above.size.height), ancestor: me).dy + _scrolled;
+    final top = hint.localToGlobal(Offset.zero, ancestor: me).dy;
+    final clear = end <= top;
+    if (clear != _clear) setState(() => _clear = clear);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final guest = ref.watch(isGuestProvider);
+    final tokens = GreyscaleTokens.of(context);
+    final scale = figmaScale(context);
+    final style = Theme.of(context).textTheme.bodyMedium?.copyWith(
+      fontSize: 13 * scale,
+      color: tokens.textPrimary,
+    );
+
+    double? bottom;
+    if (guest) {
+      final painter = TextPainter(
+        text: TextSpan(text: kGuestScrollHint, style: style),
+        textDirection: TextDirection.ltr,
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: 1,
+      )..layout();
+      final underBaseline = painter.height -
+          painter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+      painter.dispose();
+      // The page ends where the tab bar begins, so the names' top is that
+      // far below this box's foot.
+      bottom = kGuestScrollHintRise - TextTabBar.namesTop(context) - underBaseline;
+      // After every layout that could have moved the hint: the text size,
+      // the screen. The page's side of it reports itself, as it is painted.
+      _measureSoon();
+    }
+
+    return NotificationListener<ScrollNotification>(
+      onNotification: _onScroll,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          _GuestScrollHintScope(above: _above, moved: _measureSoon, child: widget.child),
+          if (guest)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: bottom,
+              child: IgnorePointer(
+                key: kGuestScrollHintKey,
+                child: AnimatedOpacity(
+                  opacity: _clear && _scrolled <= kGuestScrollHintReach ? 1 : 0,
+                  duration: kGuestScrollHintFade,
+                  child: Text(
+                    kGuestScrollHint,
+                    key: _hint,
+                    maxLines: 1,
+                    softWrap: false,
+                    textAlign: TextAlign.center,
+                    style: style,
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -740,7 +955,10 @@ class _MilestonesRow extends ConsumerWidget {
             // scroller's own padding — so the first tile still starts on the
             // margin, and the last can be dragged to it instead of stopping
             // short of the edge.
-            SingleChildScrollView(
+            //
+            // The strip's own drag from its first tile to its last, so a
+            // sideways drag begun here never changes the tab.
+            OwnsSidewaysDrag(child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               physics: const ClampingScrollPhysics(),
               padding: EdgeInsets.symmetric(horizontal: _kGutter * scale),
@@ -772,7 +990,7 @@ class _MilestonesRow extends ConsumerWidget {
                   ],
                 ],
               ),
-            ),
+            )),
           ],
         ],
       ),
@@ -849,7 +1067,10 @@ class _TasksInProgress extends StatelessWidget {
           // clipped it and reported an overflow. This takes its height from
           // the tiles, so the row is one tile tall whatever the count —
           // fixed, and measurable.
-          SingleChildScrollView(
+          //
+          // The row's own drag whether or not there are enough rings to
+          // scroll: a sideways drag begun here never changes the tab.
+          OwnsSidewaysDrag(child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             physics: const ClampingScrollPhysics(),
             padding: EdgeInsets.symmetric(horizontal: _kGutter * scale),
@@ -861,7 +1082,7 @@ class _TasksInProgress extends StatelessWidget {
                 ],
               ],
             ),
-          ),
+          )),
       ],
     );
   }

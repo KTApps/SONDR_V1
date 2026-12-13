@@ -128,7 +128,7 @@ void main() {
         'Your milestones and photos are one page now, with what friends said.',
       ]);
       expect(kWhatsNewMaxLines, 5);
-      expect(kWhatsNewNotes.keys, [114]);
+      expect(kWhatsNewNotes.keys, [114, 119]);
       // An internal tester who saw 112's screen, or is on 113, gets 114's.
       expect(whatsNewLines(lastSeen: 112, current: 114), kWhatsNewNotes[114]);
       expect(whatsNewLines(lastSeen: 113, current: 114), kWhatsNewNotes[114]);
@@ -144,6 +144,89 @@ void main() {
       expect(from107.view?.lines, kWhatsNewNotes[114]);
       expect(from107.lastSeenBuild, 114);
       expect(whatsNewLines(lastSeen: 107, current: 114), kWhatsNewNotes[114]);
+    });
+
+    group('119', () {
+      const swipe = 'Swipe left or right to move between Home, Posts and Profile.';
+
+      test('its one line', () {
+        expect(kWhatsNewNotes[119], [swipe]);
+        for (final b in [115, 116, 117, 118]) {
+          expect(kWhatsNewNotes.containsKey(b), isFalse, reason: '$b has nothing to say');
+        }
+      });
+
+      test('from 114 to 118: that line alone', () {
+        for (final seen in [114, 115, 116, 117, 118]) {
+          expect(whatsNewLines(lastSeen: seen, current: 119), [swipe], reason: 'from $seen');
+          final d = decideFirstRun(
+            onboardingSeen: true,
+            lastSeenBuild: seen,
+            currentBuild: 119,
+            accountBeforeLaunch: true,
+          );
+          expect(d.view?.kind, FirstRunKind.whatsNew);
+          expect(d.view?.lines, [swipe]);
+          expect(d.lastSeenBuild, 119);
+        }
+      });
+
+      test('from 107: still five, 119\'s line first in place of 114\'s last, the other four as they were', () {
+        final expected = [swipe, ...kWhatsNewNotes[114]!.take(4)];
+        expect(expected, [
+          swipe,
+          'Tap Tasks above the dial to choose your task.',
+          "A friend's day is one card now. Swipe through it.",
+          'See how many friends are in a session. Turn yours off in More.',
+          'Tap a day on your calendar, or choose a task to see its days.',
+        ]);
+        // 107 stored nothing; 111 to 113 were internal and stored theirs.
+        for (final seen in [null, 107, 111, 112, 113]) {
+          final lines = whatsNewLines(lastSeen: seen, current: 119);
+          expect(lines, expected, reason: 'from $seen');
+          expect(lines.length, kWhatsNewMaxLines);
+          expect(lines, isNot(contains(kWhatsNewNotes[114]!.last)));
+        }
+        final from107 = decideFirstRun(
+          onboardingSeen: null,
+          lastSeenBuild: null,
+          currentBuild: 119,
+          accountBeforeLaunch: true,
+        );
+        expect(from107.view?.kind, FirstRunKind.whatsNew);
+        expect(from107.view?.lines, expected);
+        expect(from107.lastSeenBuild, 119);
+      });
+
+      test('a fresh install on 119: onboarding as ever, and no What\'s new after it', () {
+        final fresh = decideFirstRun(
+          onboardingSeen: null,
+          lastSeenBuild: null,
+          currentBuild: 119,
+          accountBeforeLaunch: false,
+        );
+        expect(fresh.view?.kind, FirstRunKind.onboarding);
+        expect(fresh.view?.title, 'sondr');
+        expect(fresh.view?.lines, kOnboardingLines);
+        expect(kOnboardingLines, [
+          'Track the time you put into the things you do.',
+          'Pick a task and press Start. When you stop, take a photo.',
+          'Every 20 hours on a task is a milestone to share with your friends.',
+        ]);
+        expect(fresh.lastSeenBuild, 119);
+        final next = decideFirstRun(
+          onboardingSeen: fresh.onboardingSeen,
+          lastSeenBuild: fresh.lastSeenBuild,
+          currentBuild: 119,
+          accountBeforeLaunch: true,
+        );
+        expect(next.view, isNull);
+      });
+
+      test('someone still on 114 is shown what they were', () {
+        expect(whatsNewLines(lastSeen: 107, current: 114), kWhatsNewNotes[114]);
+        expect(whatsNewLines(lastSeen: 114, current: 118), isEmpty);
+      });
     });
 
     test('a reset onboarding flag is onboarding again, even with an account already there', () {
@@ -446,7 +529,12 @@ void main() {
       ('13 Pro', const Size(390, 844), 47.0),
     ]) {
       for (final ts in [0.824, 1.0, 1.235]) {
-        testWidgets("114's five lines on the $name at $ts: Continue never on the copy", (tester) async {
+       for (final (what, shown) in [
+         ("114's five lines", kWhatsNewNotes[114]!),
+         ("119's line and four of 114's", whatsNewLines(lastSeen: 107, current: 119)),
+         ("119's line alone", whatsNewLines(lastSeen: 114, current: 119)),
+       ]) {
+        testWidgets("$what on the $name at $ts: Continue never on the copy", (tester) async {
           tester.view.physicalSize = size * 2;
           tester.view.devicePixelRatio = 2;
           tester.view.padding = FakeViewPadding(top: top * 2);
@@ -459,14 +547,14 @@ void main() {
                   data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(ts)),
                   child: child!,
                 ),
-                home: FirstRunScreen(view: FirstRunView.whatsNew(kWhatsNewNotes[114]!), onContinue: () {}),
+                home: FirstRunScreen(view: FirstRunView.whatsNew(shown), onContinue: () {}),
               ),
             ),
           );
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
           final scale = figmaScale(tester.element(find.byType(FirstRunScreen)));
-          final lines = [for (final l in kWhatsNewNotes[114]!) tester.getRect(find.text(l))];
+          final lines = [for (final l in shown) tester.getRect(find.text(l))];
           final copyEnd = lines.last.bottom;
           final word = tester.getRect(find.text('Continue'));
           final onLine = kHomeActionTop * scale + 12 * scale;
@@ -495,6 +583,7 @@ void main() {
             expect(tester.getRect(find.text('Continue')).bottom, lessThanOrEqualTo(size.height));
           }
         });
+       }
       }
     }
 

@@ -23,6 +23,7 @@ import '../push/push_ask.dart';
 import '../shell/main_shell.dart';
 import 'capture_crop.dart' show photoRequiredToPost;
 import 'capture_review_screen.dart';
+import 'collages_repository.dart';
 import 'milestone_arrange_screen.dart';
 import 'milestone_arrangement.dart';
 import 'milestone_final_look_screen.dart';
@@ -65,6 +66,12 @@ Future<void> runCaptureFlow(
   Arrangement? arrangement;
   // The share's timings, when the debug tools are on.
   ShareTrace? trace;
+  // A milestone crossed a second time — time taken off and put back — is
+  // celebrated again, and is still one post. Asked now, behind the
+  // camera, so the answer is there by the final look.
+  final sharedAlready = milestoneHours != null && share.canShare
+      ? _milestoneShared(ref, taskId, milestoneHours)
+      : Future.value(false);
   while (true) {
     final shot = await Navigator.of(context).push<Uint8List>(
       MaterialPageRoute(
@@ -84,6 +91,8 @@ Future<void> runCaptureFlow(
     if (shot == null && photoRequiredToPost(isMilestone: isMilestone)) return;
 
     if (milestoneHours != null) {
+      final alreadyShared = await sharedAlready;
+      if (!context.mounted) return;
       final result = await _milestoneJourney(
         context,
         ref,
@@ -98,6 +107,7 @@ Future<void> runCaptureFlow(
         bandPhotos: bandPhotos,
         coverStyles: coverStyles,
         share: share,
+        alreadyShared: alreadyShared,
       );
       if (!context.mounted) return;
       if (result.done) {
@@ -225,15 +235,38 @@ Future<bool> sharePhotoLater(
   return outcome == ReviewOutcome.shared;
 }
 
+/// Whether [taskId]'s milestone has a share in hand — uploading, waiting,
+/// or posted and not linked yet.
+bool _milestoneSharing(WidgetRef ref, String taskId, int milestoneHours) =>
+    ref.read(sharingMilestonesProvider).contains('$taskId|$milestoneHours');
+
+/// Whether the milestone is shared already, or being shared: its collage
+/// record says so, or a job is in hand. No answer is taken as no.
+Future<bool> _milestoneShared(WidgetRef ref, String taskId, int milestoneHours) async {
+  if (_milestoneSharing(ref, taskId, milestoneHours)) return true;
+  try {
+    final collage = await ref
+        .read(collagesRepositoryProvider)
+        ?.get(taskId, milestoneHours)
+        .timeout(const Duration(seconds: 3));
+    return collage?.isShared ?? false;
+  } catch (e) {
+    debugPrint('SONDR milestone share state unread: ${e.runtimeType}');
+    return false;
+  }
+}
+
 /// Share a milestone that was never shared, from "Your work": Arrange,
 /// then the final look, from the stretch's photos, as at the milestone
-/// itself with the camera skipped. Returns whether it was shared.
+/// itself with the camera skipped. [reachedAt] is when the milestone
+/// happened, as the page has it. Returns whether it was shared.
 Future<bool> shareMilestoneLater(
   BuildContext context,
   WidgetRef ref, {
   required Task task,
   required int milestoneHours,
   required List<Photo> bandPhotos,
+  DateTime? reachedAt,
 }) async {
   final result = await _milestoneJourney(
     context,
@@ -249,6 +282,7 @@ Future<bool> shareMilestoneLater(
     bandPhotos: bandPhotos,
     coverStyles: CoverTextStyles.of(context),
     share: ref.read(isGuestProvider) ? ShareState.guest : ShareState.allowed,
+    reachedAt: reachedAt,
   );
   if (result.shared) ref.read(pushShareSignalProvider.notifier).shared();
   return result.shared;
@@ -271,6 +305,8 @@ Future<({bool done, bool shared, Arrangement? arrangement, ShareTrace? trace})> 
   required List<Photo> bandPhotos,
   required CoverTextStyles coverStyles,
   required ShareState share,
+  bool alreadyShared = false,
+  DateTime? reachedAt,
 }) async {
   final entries = [
     for (final p in bandPhotos)
@@ -361,6 +397,8 @@ Future<({bool done, bool shared, Arrangement? arrangement, ShareTrace? trace})> 
           taskName: taskName,
           handle: profile?.username ?? '',
           share: share,
+          // Or a share begun from here and still in hand: not twice.
+          alreadyShared: alreadyShared || _milestoneSharing(ref, taskId, milestoneHours),
           segments: story?.segments ?? const [],
           unit: story?.unit,
           onKeep: keep,
@@ -382,6 +420,7 @@ Future<({bool done, bool shared, Arrangement? arrangement, ShareTrace? trace})> 
               sessionSeconds: sessionSeconds,
               cumulativeSeconds: cumulativeSeconds,
               milestoneHours: milestoneHours,
+              milestoneAt: reachedAt,
               totalHours: totalHours,
               story: story,
               coverStyles: coverStyles,
@@ -494,11 +533,18 @@ Future<ShareTrace?> _beginShare(
   required int cumulativeSeconds,
   required CoverTextStyles coverStyles,
   int? milestoneHours,
+  DateTime? milestoneAt,
   int? totalHours,
   MilestoneStory? story,
 }) async {
   final runner = ref.read(shareJobRunnerProvider);
   if (runner == null) return null;
+  // A second tap, or a second way in, while the first share is in hand.
+  if (type == PostType.milestone &&
+      milestoneHours != null &&
+      _milestoneSharing(ref, taskId, milestoneHours)) {
+    return null;
+  }
   try {
     final now = DateTime.now();
     final postId = runner.backend.newPostId();
@@ -536,6 +582,7 @@ Future<ShareTrace?> _beginShare(
       photos: photos,
       createdAtMs: now.millisecondsSinceEpoch,
       milestoneHours: milestoneHours,
+      milestoneAtMs: milestoneAt?.millisecondsSinceEpoch,
       totalHours: totalHours,
       caption: caption,
       segments: story?.segments ?? const [],

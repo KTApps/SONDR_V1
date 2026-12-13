@@ -122,11 +122,22 @@ class FakeShareBackend implements ShareBackend {
   }
 
   @override
-  Future<void> setCover(String taskId, int milestoneHours, {String? coverUrl, String? thumbUrl, String? postId}) async {
+  Future<void> setCover(
+    String taskId,
+    int milestoneHours, {
+    String? coverUrl,
+    String? thumbUrl,
+    String? postId,
+    DateTime? reachedAt,
+  }) async {
     _maybeFail('setCover');
     if (coverUrl != null || thumbUrl != null) covers.add('$coverUrl|$thumbUrl');
     coverPosts.add(postId);
+    coverDates.add(reachedAt);
   }
+
+  /// When each setCover said its milestone was reached.
+  final List<DateTime?> coverDates = [];
 
   /// The post each setCover named.
   final List<String?> coverPosts = [];

@@ -156,6 +156,7 @@ class ShareJob {
     required this.photos,
     required this.createdAtMs,
     this.milestoneHours,
+    this.milestoneAtMs,
     this.totalHours,
     this.caption,
     this.segments = const [],
@@ -192,6 +193,11 @@ class ShareJob {
   final int createdAtMs;
 
   final int? milestoneHours;
+
+  /// When the milestone was reached, for one shared later from "Your
+  /// work": the date of the collage record a share makes when the
+  /// milestone has none. Null at the crossing itself, which is now.
+  final int? milestoneAtMs;
   final int? totalHours;
   final String? caption;
   final List<PostSegment> segments;
@@ -230,6 +236,11 @@ class ShareJob {
   final bool discarded;
 
   bool get isMilestone => type == PostType.milestone;
+
+  /// The milestone this job shares, named as "Your work" names it
+  /// (`WorkMilestone.key`); null for a session.
+  String? get milestoneKey =>
+      isMilestone && milestoneHours != null ? '$taskId|$milestoneHours' : null;
 
   ShareJobPhoto? get newShot => photos.where((p) => p.isNew).firstOrNull;
 
@@ -276,6 +287,7 @@ class ShareJob {
     photos: photos ?? this.photos,
     createdAtMs: createdAtMs,
     milestoneHours: milestoneHours,
+    milestoneAtMs: milestoneAtMs,
     totalHours: totalHours,
     caption: caption,
     segments: segments,
@@ -316,6 +328,7 @@ class ShareJob {
     'photos': [for (final p in photos) p.toJson()],
     'createdAtMs': createdAtMs,
     'milestoneHours': ?milestoneHours,
+    'milestoneAtMs': ?milestoneAtMs,
     'totalHours': ?totalHours,
     'caption': ?caption,
     'segments': [for (final s in segments) s.toMap()],
@@ -349,6 +362,7 @@ class ShareJob {
     ],
     createdAtMs: (m['createdAtMs'] as num?)?.toInt() ?? 0,
     milestoneHours: (m['milestoneHours'] as num?)?.toInt(),
+    milestoneAtMs: (m['milestoneAtMs'] as num?)?.toInt(),
     totalHours: (m['totalHours'] as num?)?.toInt(),
     caption: m['caption'] as String?,
     segments: [
@@ -633,7 +647,16 @@ abstract class ShareBackend {
   Future<void> deletePendingPost(String postId);
 
   /// The milestone's collage: the cover it was shared with, and the post.
-  Future<void> setCover(String taskId, int milestoneHours, {String? coverUrl, String? thumbUrl, String? postId});
+  /// A milestone with no collage record is given one, dated [reachedAt]:
+  /// the record is what says it was shared.
+  Future<void> setCover(
+    String taskId,
+    int milestoneHours, {
+    String? coverUrl,
+    String? thumbUrl,
+    String? postId,
+    DateTime? reachedAt,
+  });
 
   /// Tag the photos shared; [postId] when they are a session post's own.
   Future<void> markShared(List<String> photoIds, {String? postId});
@@ -691,6 +714,7 @@ class ShareJobRunner {
     this.backoff = kShareBackoff,
     this.onTrace,
     this.onPrivateSaved,
+    this.onLinked,
   });
 
   final ShareJobStore store;
@@ -712,8 +736,34 @@ class ShareJobRunner {
   /// show it can be told.
   final VoidCallback? onPrivateSaved;
 
+  /// A job has finished, its linking written: the owner's own pages are
+  /// told, and this returns once they have read it again.
+  final Future<void> Function()? onLinked;
+
   /// What each job is doing, for the feed's line.
   final ValueNotifier<Map<String, ShareJobState>> states = ValueNotifier(const {});
+
+  /// The milestones with a share in hand ([ShareJob.milestoneKey]), which
+  /// are not offered for sharing meanwhile: uploading, waiting to try
+  /// again, given up and waiting for Retry or Discard, or posted with its
+  /// linking still to land. A milestone leaves when its job is thrown
+  /// away — no post, so Share comes back — or when the job is done and
+  /// the pages have read the record that says so. One whose post is live
+  /// and whose linking has not landed stays until it has.
+  final ValueNotifier<Set<String>> sharingMilestones = ValueNotifier(const {});
+  final Map<String, String> _milestoneOf = {};
+
+  void _track(ShareJob job) {
+    final key = job.milestoneKey;
+    if (key == null || _milestoneOf[job.postId] == key) return;
+    _milestoneOf[job.postId] = key;
+    sharingMilestones.value = _milestoneOf.values.toSet();
+  }
+
+  void _untrack(String postId) {
+    if (_milestoneOf.remove(postId) == null) return;
+    sharingMilestones.value = _milestoneOf.values.toSet();
+  }
 
   final Set<String> _running = {};
   final Set<String> _cancelled = {};
@@ -788,10 +838,12 @@ class ShareJobRunner {
     job = job.copyWith(uid: backend.uid);
     if (trace != null) _traces[job.postId] = trace;
     _setState(job.postId, const ShareJobState(ShareJobStatus.running));
+    _track(job);
     try {
       job = await prepare(job, trace);
     } catch (e) {
       _setState(job.postId, null);
+      _untrack(job.postId);
       _traces.remove(job.postId);
       rethrow;
     }
@@ -829,6 +881,9 @@ class ShareJobRunner {
           rest.add((await _throwAway(job, files: false)).rest);
           continue;
         }
+        // In hand from here on, whatever the server goes on to say of it:
+        // the milestone is not offered again while that is being asked.
+        if (job.uid == backend.uid) _track(job);
         final verdict = await triage(job);
         switch (verdict.kind) {
           case TriageKind.done:
@@ -946,6 +1001,8 @@ class ShareJobRunner {
   /// is safe and the phone is cleared, or when the save has failed.
   Future<({Future<void> rest})> _throwAway(ShareJob job, {required bool files}) async {
     final id = job.postId;
+    // No post will come of it: its milestone can be shared again.
+    _untrack(id);
     final keep = _shotToKeep(job);
     // A save already on its way must not land after this one.
     await _persisting;
@@ -1028,6 +1085,7 @@ class ShareJobRunner {
     final job = await _load(postId);
     _setState(postId, null);
     if (job == null) {
+      _untrack(postId);
       await store.remove(postId);
       return;
     }
@@ -1072,6 +1130,15 @@ class ShareJobRunner {
             trace.mark('done');
             onTrace?.call(trace);
           }
+          // The record says "shared" now, and the pages are told. The
+          // milestone is let go only once they have read it, so Share
+          // does not come back for the moment in between.
+          try {
+            await onLinked?.call();
+          } catch (e) {
+            debugPrint('SONDR share job: pages not refreshed, ${e.runtimeType}');
+          }
+          _untrack(id);
           return;
         } catch (e, st) {
           if (e is _CancelledJob || _cancelled.contains(id)) return;
@@ -1181,6 +1248,7 @@ class ShareJobRunner {
             coverUrl: job.coverUrl,
             thumbUrl: job.thumbUrl,
             postId: job.postId,
+            reachedAt: DateTime.fromMillisecondsSinceEpoch(job.milestoneAtMs ?? job.createdAtMs),
           ),
         // A session post is its photo: the photo is linked to it. A
         // milestone's photos are tagged shared but linked to nothing — the

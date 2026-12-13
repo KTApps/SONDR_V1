@@ -1,10 +1,21 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sondr/features/feed/cover_render.dart';
 import 'package:sondr/features/feed/models/post.dart';
+import 'package:sondr/features/feed/posts_repository.dart';
 import 'package:sondr/features/feed/share_job.dart';
+import 'package:sondr/features/photos/collages_repository.dart';
+import 'package:sondr/features/photos/models/collage.dart';
 import 'package:sondr/features/photos/models/photo.dart';
+import 'package:sondr/features/photos/photos_repository.dart';
+import 'package:sondr/features/photos/your_work.dart';
+import 'package:sondr/features/tasks/models/task.dart';
+import 'package:sondr/features/tasks/tasks_providers.dart';
 
 import 'fake_share_backend.dart';
 import 'tiny_png.dart';
@@ -317,4 +328,273 @@ void main() {
           reason: 'found nowhere: left as it says, and read as missing');
     });
   });
+
+  group('a milestone is shared once', () {
+    const spanish = Task(id: 't', name: 'Spanish', secondsByDay: {'2026-10-01': 72000});
+    final reached = DateTime(2026, 10, 1, 23, 59, 59);
+
+    Photo bandPhoto(int ts) => Photo(
+      taskId: 't', taskName: 'Spanish', dayKey: '2026-10-01', timestamp: ts,
+      sessionSeconds: 60, photoUrl: 'https://x/$ts.jpg', storagePath: '', cumulativeSeconds: 3600 + ts,
+    );
+
+    WorkMilestone only(List<Collage> collages, {List<Photo> photos = const []}) =>
+        workMilestones(tasks: const [spanish], allPhotos: photos, collages: collages).single;
+
+    /// A milestone's share: the new shot alone.
+    ShareJob milestone(File shot, {String postId = 'post-1', int? reachedAtMs}) => ShareJob(
+      postId: postId,
+      uid: 'me',
+      type: PostType.milestone,
+      taskId: 't',
+      taskName: 'Spanish',
+      sessionSeconds: 3600,
+      cumulativeSeconds: 72000,
+      createdAtMs: 1000,
+      milestoneHours: 20,
+      milestoneAtMs: reachedAtMs,
+      totalHours: 20,
+      shotTimestamp: 999,
+      photos: [ShareJobPhoto(id: Photo.docId('t', 999), localPath: shot.path, isNew: true)],
+    );
+
+    test('no collage record: the share makes one, and the milestone reads as shared (audit F4)', () async {
+      final db = FakeFirebaseFirestore();
+      final repo = CollagesRepository(db: db, uid: 'me');
+      final band = [bandPhoto(1), bandPhoto(2)];
+      // Before: nothing on record, and Share is offered.
+      expect(milestoneShare(only(await repo.allCollagesFrom(), photos: band), const {}), WorkShare.none);
+
+      await repo.setCover(
+        't', 20,
+        coverUrl: 'c', thumbUrl: 'th', postId: 'post-1',
+        compose: () async => [for (final p in band) p.id],
+        reachedAt: reached,
+      );
+
+      final stored = (await db.doc('users/me/collages/t_20').get()).data()!;
+      expect(stored['photoIds'], [band[0].id, band[1].id], reason: 'the stretch, as a crossing composes it');
+      expect(stored['edited'], isFalse);
+      expect(stored['postId'], 'post-1');
+      final m = only(await repo.allCollagesFrom(), photos: band);
+      expect(milestoneShare(m, {'post-1': _post('post-1')}), WorkShare.linked);
+      expect(milestoneShare(m, null), WorkShare.linked);
+      expect(m.photos.map((p) => p.id), [band[0].id, band[1].id], reason: 'it shows what it showed');
+      expect(m.at, reached, reason: 'and stays where it happened, not where it was shared');
+      // Its post deleted: offered again, as any milestone's is.
+      expect(milestoneShare(m, const {}), WorkShare.none);
+    });
+
+    test('a record that was there keeps its photos, its date and its curation', () async {
+      final db = FakeFirebaseFirestore();
+      final repo = CollagesRepository(db: db, uid: 'me');
+      await repo.saveEdited('t', 20, ['t_7']);
+      final before = (await db.doc('users/me/collages/t_20').get()).data()!;
+      var composed = 0;
+      await repo.setCover(
+        't', 20,
+        coverUrl: 'c', thumbUrl: 'th', postId: 'post-1',
+        compose: () async {
+          composed++;
+          return ['t_1'];
+        },
+        reachedAt: reached,
+      );
+      final after = (await db.doc('users/me/collages/t_20').get()).data()!;
+      expect(composed, 0);
+      expect(after['photoIds'], ['t_7']);
+      expect(after['edited'], isTrue);
+      expect(after['createdAt'], before['createdAt']);
+      expect(after['postId'], 'post-1');
+    });
+
+    test('linking an older share makes no record where there is none', () async {
+      final db = FakeFirebaseFirestore();
+      final repo = CollagesRepository(db: db, uid: 'me');
+      await repo.setCover('t', 20, coverUrl: 'c', thumbUrl: 'th', postId: 'post-1');
+      expect((await db.doc('users/me/collages/t_20').get()).exists, isFalse);
+    });
+
+    test('a milestone with no photos: its record holds none, and it still reads as shared', () async {
+      final db = FakeFirebaseFirestore();
+      final repo = CollagesRepository(db: db, uid: 'me');
+      await repo.setCover(
+        't', 20,
+        coverUrl: 'c', thumbUrl: 'th', postId: 'post-1',
+        compose: () async => const [],
+        reachedAt: reached,
+      );
+      final records = await repo.allCollagesFrom();
+      expect(records.single.photoIds, isEmpty);
+      final m = only(records);
+      expect(milestoneShare(m, {'post-1': _post('post-1')}), WorkShare.linked);
+      expect(m.photos, isEmpty);
+      expect(m.at, reached);
+    });
+
+    test('a record with no photos shows the stretch and dates nothing, as with no record', () {
+      final band = [bandPhoto(1), bandPhoto(2)];
+      final empty = Collage(
+        taskId: 't', milestoneHours: 20, photoIds: const [], edited: false,
+        createdAt: DateTime(2026, 12, 1), postId: 'post-1',
+      );
+      final m = only([empty], photos: band);
+      expect(m.photos.map((p) => p.id), [band[0].id, band[1].id]);
+      expect(m.at, reached, reason: 'the day it was crossed, not the day the record was made');
+      expect(m.collage?.postId, 'post-1');
+    });
+
+    test('the page reads every record, the ones with no photos too; the strip still leaves them out', () async {
+      final empty = Collage(
+        taskId: 't', milestoneHours: 20, photoIds: const [], edited: false,
+        createdAt: reached, postId: 'post-1', coverUrl: 'c',
+      );
+      final container = ProviderContainer(overrides: [
+        collagesRepositoryProvider.overrideWithValue(_Records([empty])),
+        photosRepositoryProvider.overrideWithValue(null),
+        postsRepositoryProvider.overrideWithValue(null),
+        tasksProvider.overrideWith(() => _Tasks(const [spanish])),
+      ]);
+      addTearDown(container.dispose);
+      final data = await container.read(workDataProvider.future);
+      expect(milestoneShare(data.milestones.single, data.posts), WorkShare.linked);
+      expect(await container.read(collagesListProvider.future), isEmpty);
+    });
+
+    test('while it uploads the milestone is in hand; done, it is let go only after the pages were told', () async {
+      final shot = shotIn(jobDir('post-1'));
+      final backend = FakeShareBackend()..holdUploads = Completer<void>();
+      final told = Completer<void>();
+      var asked = 0;
+      final r = ShareJobRunner(
+        store: MemoryShareJobStore(),
+        backend: backend,
+        dirFor: (id) async => jobDir(id)..createSync(recursive: true),
+        encoder: NoEncode(),
+        cached: (_) async => null,
+        coverStyles: const CoverTextStyles(figure: null, unit: null),
+        backoff: const [Duration.zero, Duration.zero, Duration.zero],
+        onLinked: () {
+          asked++;
+          return told.future;
+        },
+      );
+      expect(r.sharingMilestones.value, isEmpty);
+      await r.begin(milestone(shot, reachedAtMs: reached.millisecondsSinceEpoch));
+      expect(r.sharingMilestones.value, {'t|20'});
+
+      backend.holdUploads!.complete();
+      await until(() => asked == 1);
+      expect(backend.coverPosts, ['post-1'], reason: 'the record is written');
+      expect(backend.coverDates, [reached]);
+      expect(r.sharingMilestones.value, {'t|20'}, reason: 'not before the pages have read it');
+      told.complete();
+      await until(() => r.sharingMilestones.value.isEmpty);
+    });
+
+    test('shared at the crossing, the record is dated the moment of Share', () async {
+      final shot = shotIn(jobDir('post-1'));
+      final backend = FakeShareBackend();
+      final r = runner(backend);
+      await r.begin(milestone(shot));
+      await until(() => r.sharingMilestones.value.isEmpty);
+      expect(backend.coverDates, [DateTime.fromMillisecondsSinceEpoch(1000)]);
+    });
+
+    test('waiting, given up: still in hand. Discarded with no post: Share comes back', () async {
+      final shot = shotIn(jobDir('post-1'));
+      final backend = FakeShareBackend()..failAt = 'upload'..failTimes = 999;
+      final r = runner(backend);
+      final seen = <ShareJobStatus>{};
+      r.states.addListener(() {
+        final s = r.stateOf('post-1');
+        if (s == null) return;
+        seen.add(s.status);
+        expect(r.sharingMilestones.value, {'t|20'}, reason: 'in hand while ${s.status.name}');
+      });
+      await r.begin(milestone(shot));
+      await until(() => r.stateOf('post-1')?.status == ShareJobStatus.failed);
+      expect(seen, containsAll([ShareJobStatus.running, ShareJobStatus.waiting, ShareJobStatus.failed]));
+      expect(r.sharingMilestones.value, {'t|20'}, reason: 'Retry would post it');
+
+      await r.discardFailed();
+      expect(backend.posts, isEmpty);
+      expect(r.sharingMilestones.value, isEmpty);
+    });
+
+    test('the post live and its linking not landed: not offered again, now or at the next launch, until linked', () async {
+      final shot = shotIn(jobDir('post-1'));
+      final backend = FakeShareBackend()..failAt = 'setCover'..failTimes = 99;
+      final store = MemoryShareJobStore();
+      final r = runner(backend, store: store);
+      await r.begin(milestone(shot));
+      await until(() => backend.calls.where((c) => c == 'setCover').length >= kShareAttempts);
+      await until(() => r.states.value.isEmpty);
+      expect(backend.posts.keys, ['post-1']);
+      expect(r.sharingMilestones.value, {'t|20'}, reason: 'a second share would be a second post');
+      await r.discardFailed();
+      expect(r.sharingMilestones.value, {'t|20'}, reason: 'nothing to discard: the post is live');
+
+      // The next launch: in hand while the server is asked, let go once linked.
+      final healthy = FakeShareBackend()..posts['post-1'] = backend.posts['post-1']!;
+      final next = runner(healthy, store: store);
+      final during = <Set<String>>[];
+      next.sharingMilestones.addListener(() => during.add(next.sharingMilestones.value));
+      await next.resume();
+      expect(during.first, {'t|20'});
+      expect(healthy.coverPosts, ['post-1']);
+      expect(next.sharingMilestones.value, isEmpty);
+    });
+
+    test('a waiting share found at launch whose post was deleted: thrown away, and Share comes back', () async {
+      final shot = shotIn(jobDir('post-1'));
+      final store = MemoryShareJobStore();
+      await store.save(milestone(shot).copyWith(step: ShareStep.posted, audience: ['me']));
+      final r = runner(FakeShareBackend(), store: store);
+      await r.resume();
+      expect(r.stateOf('post-1')?.status, ShareJobStatus.discarded);
+      expect(r.sharingMilestones.value, isEmpty);
+    });
+
+    test('a session share holds no milestone', () async {
+      final shot = shotIn(jobDir('post-1'));
+      final backend = FakeShareBackend()..holdUploads = Completer<void>();
+      final r = runner(backend);
+      await r.begin(session(shot));
+      expect(r.sharingMilestones.value, isEmpty);
+      backend.holdUploads!.complete();
+      await until(() => r.states.value.isEmpty);
+    });
+
+    test('the record keeps when the milestone was reached', () {
+      final job = ShareJob.fromJson(milestone(File('/x/shot.jpg'), reachedAtMs: 123).toJson());
+      expect(job.milestoneAtMs, 123);
+      expect(job.milestoneKey, 't|20');
+      expect(ShareJob.fromJson(milestone(File('/x/shot.jpg')).toJson()).milestoneAtMs, isNull);
+      expect(session(File('/x/shot.jpg')).milestoneKey, isNull);
+    });
+  });
+}
+
+MilestonePost _post(String id) => MilestonePost(
+  id: id, authorUid: 'me', author: const PostAuthor(username: 'me', displayName: 'Me'),
+  createdAt: DateTime(2026, 10, 1), caption: null, likeCount: 0, commentCount: 0,
+  photos: const [], taskName: 'Spanish', milestoneHours: 20, totalHours: 20,
+);
+
+class _Tasks extends TasksController {
+  _Tasks(this._tasks);
+  final List<Task> _tasks;
+  @override
+  Future<List<Task>> build() async => _tasks;
+}
+
+/// The collage store, answering with [records] from wherever it is asked.
+class _Records implements CollagesRepository {
+  _Records(this.records);
+  final List<Collage> records;
+  @override
+  Future<List<Collage>> allCollagesFrom({Source source = Source.serverAndCache}) async => records;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

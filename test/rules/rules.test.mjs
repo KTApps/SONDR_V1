@@ -7,7 +7,7 @@ import {
   assertSucceeds,
 } from '@firebase/rules-unit-testing';
 import {
-  FieldPath, Timestamp, arrayRemove, arrayUnion, collection, collectionGroup, deleteDoc, doc, getDoc, getDocs,
+  FieldPath, Timestamp, arrayRemove, arrayUnion, collection, collectionGroup, deleteDoc, doc, documentId, getDoc, getDocs,
   deleteField, increment, limit, orderBy, query, runTransaction, serverTimestamp, setDoc, updateDoc, where,
   writeBatch,
 } from 'firebase/firestore';
@@ -3409,5 +3409,61 @@ describe('a notice lands only with its event', () => {
     b.set(doc(db, 'posts/m20'), { authorUid: A, type: 'milestone', audience: [A, ...friends], createdAt: serverTimestamp() });
     for (const f of friends) b.set(note(db, f, 'm20'), n('milestone', { postId: 'm20', taskName: 'Golf', hours: 20 }));
     await assertFails(b.commit());
+  });
+});
+
+describe('a share makes the collage record a milestone never had — CollagesRepository.setCover', () => {
+  beforeEach(async () => { await env.clearFirestore(); });
+
+  const record = {
+    taskId: 'golf', milestoneHours: 20, photoIds: ['golf_1'], edited: false,
+    createdAt: Timestamp.fromMillis(1000), coverUrl: 'c', thumbUrl: 't', postId: 'm1',
+  };
+
+  it('the owner creates it, merged, with the cover and the post', async () => {
+    const db = as(A);
+    const ref = doc(db, 'users/' + A + '/collages/golf_20');
+    assert.equal((await assertSucceeds(getDoc(ref))).exists(), false);
+    await assertSucceeds(setDoc(ref, record, { merge: true }));
+    assert.equal((await getDoc(ref)).data().postId, 'm1');
+    // And it is in the list "Your work" reads.
+    const all = await assertSucceeds(getDocs(query(collection(db, 'users/' + A + '/collages'), orderBy('createdAt', 'desc'))));
+    assert.deepEqual(all.docs.map((d) => d.id), ['golf_20']);
+  });
+
+  it('nobody else can', async () => {
+    for (const db of [as(C), as(D), env.unauthenticatedContext().firestore()]) {
+      await assertFails(setDoc(doc(db, 'users/' + A + '/collages/golf_20'), record, { merge: true }));
+    }
+  });
+});
+
+describe('habits: the days from one on, by document id — FirestoreHabitsRepository._readDays', () => {
+  beforeEach(async () => {
+    await env.clearFirestore();
+    await seed(async (db) => {
+      for (const day of ['2026-12-11', '2026-12-12', '2026-12-13']) {
+        await setDoc(doc(db, 'users/' + A + '/habitDays/' + day), { ticks: [{ habitId: 'h', name: 'Read', done: true }] });
+      }
+    });
+  });
+
+  const recent = (db, from) => query(collection(db, 'users/' + A + '/habitDays'), where(documentId(), '>=', from));
+
+  it('the owner gets today alone, or the day just ended with it — never the history', async () => {
+    const db = as(A);
+    const today = await assertSucceeds(getDocs(recent(db, '2026-12-13')));
+    assert.deepEqual(today.docs.map((d) => d.id), ['2026-12-13']);
+    const rollover = await assertSucceeds(getDocs(recent(db, '2026-12-12')));
+    assert.deepEqual(rollover.docs.map((d) => d.id), ['2026-12-12', '2026-12-13']);
+    // A day with no record yet: nothing, not an error.
+    const none = await assertSucceeds(getDocs(recent(db, '2026-12-14')));
+    assert.equal(none.size, 0);
+  });
+
+  it('nobody else can read them', async () => {
+    for (const db of [as(C), as(D), env.unauthenticatedContext().firestore()]) {
+      await assertFails(getDocs(recent(db, '2026-12-13')));
+    }
   });
 });

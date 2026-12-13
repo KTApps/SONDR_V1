@@ -32,6 +32,8 @@ class AccountBody extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     // Rebuild on sign in/out/link.
     ref.watch(authUserProvider);
+    // And on an upgrade the stream may not mention.
+    ref.watch(authRefreshProvider);
     final auth = ref.read(authRepositoryProvider);
     final user = auth.currentUser;
     final isGuest = user == null || user.isAnonymous;

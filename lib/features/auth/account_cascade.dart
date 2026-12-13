@@ -151,7 +151,7 @@ class AccountCascade implements AccountErasure {
   @override
   Future<Set<String>> run() async {
     // Everything that has to be READ before it is deleted out from under
-    // us: which posts are mine, where my comments are, the handle to give
+    // us: which posts are mine, where my comments are, the handles to give
     // back, and the Storage path of every file either of them names.
     // BOTH filters, and the order the composite index carries: the posts
     // read rule grants on `audience` and nothing else, so a query that does
@@ -178,7 +178,7 @@ class AccountCascade implements AccountErasure {
     ];
     final recordedFiles = await _recordedFiles(myPosts.docs);
     final photoUrls = await _photoUrls(myPosts.docs);
-    final handle = await _myHandle();
+    final handles = await _myHandles();
 
     // Likes first: a like on one of MY posts needs that post to still be
     // there, or the counter write in its batch fails.
@@ -194,8 +194,8 @@ class AccountCascade implements AccountErasure {
     await _publicProfile();
     await _presence();
     await _invite();
-    await _handleDoc(handle);
-    // Last, because the handle above is read out of it.
+    await _handleDocs(handles);
+    // Last.
     await _userSpace();
     return photoUrls;
   }
@@ -266,22 +266,17 @@ class AccountCascade implements AccountErasure {
     return parts.length == 2 && parts.first == 'posts';
   }
 
-  /// The handle to give back, from the profile that holds it. Empty when
-  /// one was never claimed, or when the document has already gone in an
-  /// earlier attempt — in which case the handle went with it.
-  Future<String> _myHandle() async {
-    try {
-      final doc = await db
-          .collection('users')
-          .doc(uid)
-          .collection('meta')
-          .doc('profile')
-          .get();
-      return (doc.data()?['username'] as String?) ?? '';
-    } on FirebaseException catch (e) {
-      debugPrint('SONDR delete: no handle to release (${e.code})');
-      return '';
-    }
+  /// Every handle to give back: whatever the index holds under this uid.
+  /// Not the profile's handle alone — a handle changed by an older build
+  /// was never given back, so an account can hold two and its profile
+  /// names one. Found by the index rather than the profile, so a handle
+  /// already given back in an earlier attempt is simply not there.
+  Future<List<String>> _myHandles() async {
+    final held = await db
+        .collection('usernames')
+        .where('uid', isEqualTo: uid)
+        .get();
+    return [for (final doc in held.docs) doc.id];
   }
 
   /// Their likes, and the like counts those likes are holding up.
@@ -528,10 +523,11 @@ class AccountCascade implements AccountErasure {
   /// never invited does here.
   Future<void> _invite() => db.collection('invites').doc(uid).delete();
 
-  /// Give the handle back, so the next person can have it.
-  Future<void> _handleDoc(String handle) async {
-    if (handle.isEmpty) return;
-    await db.collection('usernames').doc(handle).delete();
+  /// Give every handle back, so the next person can have them.
+  Future<void> _handleDocs(List<String> handles) async {
+    for (final h in handles) {
+      await db.collection('usernames').doc(h).delete();
+    }
   }
 
   /// Their own space: every subcollection in [kUserSubcollections], then

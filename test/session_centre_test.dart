@@ -30,6 +30,7 @@ void main() {
   late DateTime now;
   late _Tasks repo;
   late _HangingLog log;
+  late _HeldCard card;
 
   Future<ProviderContainer> pump(WidgetTester tester) async {
     tester.view.physicalSize = const Size(390 * 3, 844 * 3);
@@ -43,7 +44,7 @@ void main() {
           tasksRepositoryProvider.overrideWithValue(repo),
           sessionStoreProvider.overrideWithValue(_NoStore()),
           sessionLogProvider.overrideWithValue(log),
-          liveActivityProvider.overrideWithValue(_SilentCard()),
+          liveActivityProvider.overrideWithValue(card),
         ],
         child: MaterialApp(theme: AppTheme.dark(), home: const TimerScreen()),
       ),
@@ -71,6 +72,7 @@ void main() {
     // A first session of 21 seconds earlier today.
     repo = _Tasks([Task(id: 'a', name: 'Spanish', secondsByDay: {today: 21})]);
     log = _HangingLog();
+    card = _HeldCard();
   });
 
   testWidgets('idle: today, as before', (tester) async {
@@ -130,17 +132,21 @@ void main() {
     await after(tester, const Duration(minutes: 30));
     expect(ringSlice(tester), 21 + 1800);
 
-    // The task takes the credit; the session's own record then hangs, as an
-    // offline write does, so the session is still up.
+    // The task takes the credit; taking the card down then hangs, so the
+    // session is still up. (Stop no longer waits for the session's record
+    // or for the server — offline that wait never ended — so the card is
+    // what holds the gap open here.)
+    card.hold = true;
     await tester.tap(find.text('Stop'));
     await tester.pump();
     await tester.pump();
     expect(repo.tasks.single.totalSeconds, 21 + 1800, reason: 'credited');
-    expect(log.waiting, isTrue, reason: 'still between credit and discard');
+    expect(card.waiting, isTrue, reason: 'still between credit and discard');
     expect(ringSlice(tester), 21 + 1800, reason: 'counted twice');
     await after(tester, const Duration(seconds: 5));
     expect(ringSlice(tester), 21 + 1800, reason: 'counted twice');
 
+    card.release();
     log.release();
     await tester.pumpAndSettle();
     // The camera is up over Home now; the session is gone beneath it.
@@ -207,13 +213,25 @@ class _NoStore implements SessionStore {
   Future<void> clear() async => saved = null;
 }
 
-class _SilentCard implements LiveActivity {
+/// A card whose removal can be held open, to stand in the gap between a
+/// session's credit and the session going.
+class _HeldCard implements LiveActivity {
+  bool hold = false;
+  bool waiting = false;
+  Completer<void>? _gate;
+  void release() => _gate?.complete();
   @override
   Stream<String> get links => const Stream<String>.empty();
   @override
   Future<void> show(SessionClock clock) async {}
   @override
-  Future<void> clear() async {}
+  Future<void> clear() async {
+    if (!hold) return;
+    waiting = true;
+    await (_gate = Completer<void>()).future;
+    waiting = false;
+  }
+
   @override
   Future<void> ready() async {}
 }

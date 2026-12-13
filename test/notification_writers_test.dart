@@ -47,6 +47,10 @@ void main() {
       await db.collection('posts').doc('p1').set({'authorUid': 'cass', 'audience': ['me', 'cass', 'bea'], 'commentCount': 1});
       await db.collection('posts').doc('p1').collection('comments').doc('top')
           .set({'authorUid': 'bea', 'text': 't', 'audience': ['me', 'cass', 'bea']});
+      // Bea is my friend: a reply notice goes only to a friend, since the
+      // rules refuse one to anybody else (see friends_audit_test.dart).
+      await db.collection('friendships').doc('bea__me')
+          .set({'users': ['bea', 'me'], 'status': 'accepted', 'requestedBy': 'me'});
       await repo().addComment('p1', 'yes', parentId: 'top');
       expect(notes.sent.map((s) => (s.$1, s.$2)), [
         ('bea', NotificationType.reply),
@@ -127,15 +131,16 @@ void main() {
       expect((await post.get()).data()!.containsKey('commentCount'), isFalse);
     });
 
-    test('a milestone tells every friend it reaches, not me', () async {
+    // From 116 the server writes a milestone's notices once the post lands
+    // (functions/src/milestone.ts). The app writes the post alone: the
+    // rules take a notice only in the write that makes what it announces.
+    test('a milestone post: the app writes no notices, the server does', () async {
       await db.collection('friendships').doc(Friendship.pairId('me', 'cass'))
           .set({'users': ['cass', 'me'], 'status': 'accepted'});
       await db.collection('friendships').doc(Friendship.pairId('me', 'bea'))
           .set({'users': ['bea', 'me'], 'status': 'accepted'});
       await repo().createMilestonePost(taskName: 'Spanish', milestoneHours: 20, totalHours: 21);
-      expect(notes.sent.map((s) => s.$1).toSet(), {'cass', 'bea'});
-      expect(notes.sent.every((s) => s.$2 == NotificationType.milestone), isTrue);
-      expect(notes.milestones.toSet(), {('Spanish', 20)});
+      expect(notes.sent, isEmpty);
     });
   });
 

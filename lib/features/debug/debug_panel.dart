@@ -12,6 +12,7 @@ import '../feed/share_trace.dart';
 import '../first_run/first_run.dart';
 
 import '../../core/backend.dart';
+import '../../core/crash_reporting.dart';
 import '../../core/utils/date.dart';
 import '../history/calendar_screen.dart';
 import '../history/day_detail_sheet.dart';
@@ -373,6 +374,15 @@ class _DebugPanelState extends ConsumerState<DebugPanel> {
               ),
               style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
             ),
+
+            _section('Crash reporting'),
+            Text(
+              'Closes the app at once. Reopen it: the report goes up then, '
+              'and shows in Firebase → Crashlytics within minutes, '
+              'build_type = ${crashBuildType()}.',
+              style: const TextStyle(fontSize: 12),
+            ),
+            _btn('Send a test crash', () => ref.read(testCrashProvider)()),
 
             _section('Danger'),
             _btn('Wipe my test data', _confirmWipe),

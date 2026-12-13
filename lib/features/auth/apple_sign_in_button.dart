@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -41,6 +43,20 @@ String appleErrorText(
 }) => (withCode && code != null && code.isNotEmpty)
     ? '$message ($code)'
     : message;
+
+/// A failed Apple sign-in's line, for a button that was not there when it
+/// failed: the account switch blanks Profile, which takes the button down
+/// mid-flow, and the one drawn afterwards is a new one. Cleared by the
+/// next tap.
+class AppleSignInError extends Notifier<String?> {
+  @override
+  String? build() => null;
+
+  void set(String? message) => state = message;
+}
+
+final appleSignInErrorProvider =
+    NotifierProvider<AppleSignInError, String?>(AppleSignInError.new);
 
 /// The provider's own code, where the error carries one — prefixed with the
 /// step, when the error knows which step it came from.
@@ -91,27 +107,46 @@ class _AppleSignInButtonState extends ConsumerState<AppleSignInButton> {
   String? _error;
 
   Future<void> _signIn() async {
-    setState(() => _busy = true);
+    // Everything the flow needs after the auth call, taken NOW. The switch
+    // blanks the page this button may be standing on (Profile's guest
+    // view), which unmounts the button mid-flow: its context and ref are
+    // dead from then on, and reading either throws. The navigator and the
+    // container outlive it.
+    final navigator = Navigator.of(context);
+    final container = ProviderScope.containerOf(context, listen: false);
+    // On a pushed screen (the auth screen) the next step REPLACES it. On
+    // the shell itself there is nothing to replace but the app.
+    final onFirstRoute = ModalRoute.of(context)?.isFirst ?? true;
+    final landing = widget.landing;
+    container.read(appleSignInErrorProvider.notifier).set(null);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       // TWO phases, and two different failures. Authenticating is Apple's and
       // Firebase's; everything after it is ours, and reporting ours as theirs
       // is how a Firestore read came to say "could not sign in with Apple".
       final AppleSignInResult result;
       try {
-        final auth = ref.read(authRepositoryProvider);
+        final auth = container.read(authRepositoryProvider);
         // Blank until the account's own data is in: no frame of the
         // guest's is drawn over it.
-        result = await switchAccount(
-          ref,
+        result = await switchAccountIn(
+          container,
           () => auth.signInWithApple(
-            confirmReplaceGuest: () => confirmReplaceGuestData(context, ref),
+            confirmReplaceGuest: () =>
+                confirmReplaceGuestDataIn(navigator, container),
           ),
+          // An Apple ID that already has an account leaves the guest —
+          // and whatever session the guest had going — behind.
+          replacesGuest: true,
         );
       } on SignInWithAppleAuthorizationException catch (e) {
         // The user backing out of the Apple sheet is not an error.
         if (e.code != AuthorizationErrorCode.canceled) {
           debugPrint('SONDR apple error: ${e.code} :: ${e.message}');
-          _report(kAppleSignInFailed, code: '${e.code}');
+          _report(container, kAppleSignInFailed, code: '${e.code}');
         }
         return;
       } catch (e, stack) {
@@ -119,33 +154,41 @@ class _AppleSignInButtonState extends ConsumerState<AppleSignInButton> {
           'SONDR apple error: ${e.runtimeType} :: ${_codeOf(e)} :: $e',
         );
         debugPrint('$stack');
-        _report(kAppleSignInFailed, code: _describe(e));
+        _report(container, kAppleSignInFailed, code: _describe(e));
         return;
       }
 
-      if (!mounted || result.cancelled) return;
+      if (result.cancelled) return;
 
       // Signed in. From here a failure is ours to name.
       try {
         // Deterministic routing — one-shot read, never the stream-backed
-        // future.
-        final uid = ref.read(currentUidProvider);
-        final repo = ref.read(profileRepositoryProvider);
+        // future. The uid from the auth object, which is ahead of its
+        // stream.
+        final uid = (kUseFirebase && container.read(firebaseInitializedProvider))
+            ? container.read(authRepositoryProvider).currentUser?.uid
+            : container.read(currentUidProvider);
+        final repo = container.read(profileRepositoryProvider);
         final profile =
             (uid != null && repo != null) ? await repo.fetch(uid) : null;
-        if (!mounted) return;
+        if (!navigator.mounted) return;
 
         final needsHandle = profile == null || profile.username.isEmpty;
         if (needsHandle) {
-          Navigator.of(context).pushReplacement(MaterialPageRoute(
+          final route = MaterialPageRoute<void>(
             builder: (_) => HandleScreen(
               suggestedDisplayName: result.displayName,
               afterSignUp: true,
-              landing: widget.landing,
+              landing: landing,
             ),
-          ));
+          );
+          if (onFirstRoute) {
+            unawaited(navigator.push(route));
+          } else {
+            unawaited(navigator.pushReplacement(route));
+          }
         } else {
-          landAfterAuth(context, ref, widget.landing);
+          landAfterAuthIn(navigator, container, landing);
         }
       } catch (e, stack) {
         debugPrint(
@@ -153,7 +196,7 @@ class _AppleSignInButtonState extends ConsumerState<AppleSignInButton> {
           ':: $e',
         );
         debugPrint('$stack');
-        _report(kAppleProfileFailed, code: _describe(e));
+        _report(container, kAppleProfileFailed, code: _describe(e));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -170,9 +213,19 @@ class _AppleSignInButtonState extends ConsumerState<AppleSignInButton> {
     return code == null ? '${error.runtimeType}' : '${error.runtimeType} $code';
   }
 
-  void _report(String message, {String? code}) {
-    if (!mounted) return;
-    final message_ = appleErrorText(message, code, withCode: ref.read(debugToolsProvider));
+  void _report(ProviderContainer container, String message, {String? code}) {
+    final message_ = appleErrorText(
+      message,
+      code,
+      withCode: container.read(debugToolsProvider),
+    );
+    if (!mounted) {
+      // The button the tap was on is gone — the switch blanked its page —
+      // and the one drawn in its place is a new one. The line is left
+      // where that one will find it, rather than dropped.
+      container.read(appleSignInErrorProvider.notifier).set(message_);
+      return;
+    }
     if (widget.onError != null) {
       widget.onError!(message_);
     } else {
@@ -185,6 +238,11 @@ class _AppleSignInButtonState extends ConsumerState<AppleSignInButton> {
   @override
   Widget build(BuildContext context) {
     final enabled = widget.enabled && !_busy;
+    // A failure reported after this button's predecessor was taken down.
+    final carried = widget.onError == null
+        ? ref.watch(appleSignInErrorProvider)
+        : null;
+    final error = _error ?? carried;
 
     final tokens = GreyscaleTokens.of(context);
     final theme = Theme.of(context);
@@ -256,13 +314,13 @@ class _AppleSignInButtonState extends ConsumerState<AppleSignInButton> {
       ),
     );
 
-    if (_error == null) return capsule;
+    if (error == null) return capsule;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         capsule,
         SizedBox(height: kSpacingBase * scale),
-        SondrError(_error!, textAlign: TextAlign.center),
+        SondrError(error, textAlign: TextAlign.center),
       ],
     );
   }

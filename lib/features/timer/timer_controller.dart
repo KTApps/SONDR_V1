@@ -178,8 +178,38 @@ class TimerController extends Notifier<TimerState> {
       // A session that outlived its process has no card; one that was only
       // backgrounded has a stale one. Both want the same call.
       unawaited(_card.show(_clock!));
+      unawaited(_dropIfCredited(found));
     } finally {
       if (!_restored.isCompleted) _restored.complete();
+    }
+  }
+
+  /// Throw away a restored session the task has already been credited for.
+  ///
+  /// Stop credits the task and then clears the stored session. Killed in
+  /// between, the next launch found the session still there and carried on
+  /// with it — but its key ([Task.sessionKey], the instant it started, which
+  /// is the session's id) was already on the task, so everything worked
+  /// after that point was refused as a duplicate and lost. A session whose
+  /// credit is on the task is over: it goes, and the next Start is a new
+  /// session with a new key.
+  ///
+  /// After the fact rather than before the restore, because the task list
+  /// is a network read and the restore must not wait for one.
+  Future<void> _dropIfCredited(SessionClock restored) async {
+    final taskId = restored.taskId;
+    if (taskId == null) return;
+    try {
+      final tasks = await ref.read(tasksProvider.future);
+      if (!ref.mounted) return;
+      final task = tasks.where((t) => t.id == taskId).firstOrNull;
+      if (task == null) return;
+      if (!task.hasCredited(Task.sessionKey(restored.startedAt))) return;
+      // Only the session that was restored, and not one being stopped.
+      if (_stopping || _clock?.startedAt != restored.startedAt) return;
+      await discard();
+    } catch (e) {
+      debugPrint('SONDR credited-session check error: ${e.runtimeType}');
     }
   }
 
@@ -373,13 +403,20 @@ class TimerController extends Notifier<TimerState> {
     _stopping = true;
     state = state.copyWith(stopping: true);
     try {
-      final outcome = await commitKeepingSession(endedAt: endedAt);
+      // Not waiting for the server: offline the acknowledgement never
+      // comes, and a Stop that waited for it left the app held on Home
+      // for good. The credit is in the task list and in Firestore's queue
+      // by the time this returns; it lands when it can.
+      final outcome = await commitKeepingSession(
+        endedAt: endedAt,
+        confirmed: false,
+      );
       await discard();
       return outcome;
     } finally {
       _stopping = false;
-      // A credit that failed leaves the session where it was — and no
-      // longer stopping.
+      // A credit that could not be made leaves the session where it was —
+      // and no longer stopping.
       if (_clock != null) _publish(persist: false);
     }
   }
@@ -395,7 +432,18 @@ class TimerController extends Notifier<TimerState> {
   ///
   /// The ticker is left running for the same reason: until [discard], the
   /// session is still a session.
-  Future<StopOutcome> commitKeepingSession({DateTime? endedAt}) async {
+  ///
+  /// [confirmed] is that wait for the server. [stop] passes false: its
+  /// credit is queued and the session goes at once.
+  ///
+  /// Throws, crediting nothing, when the session names a task and no task
+  /// list can be had to find it in — a Stop from the Lock Screen on a cold
+  /// launch gets here before the list does, and used to credit nobody and
+  /// throw the session away.
+  Future<StopOutcome> commitKeepingSession({
+    DateTime? endedAt,
+    bool confirmed = true,
+  }) async {
     // A session paused from the Lock Screen must be logged as paused, not
     // as the running one this process last saw.
     await sync();
@@ -409,7 +457,12 @@ class TimerController extends Notifier<TimerState> {
               ? clock.elapsedAt(_now())
               : clock.loggedUntil(endedAt));
     final seconds = elapsed.inSeconds;
-    final task = ref.read(selectedTaskProvider);
+    // The session's own task, waited for. Null from here means there is
+    // none to credit: a session with no task, or a task since deleted.
+    final taskId = clock?.taskId ?? ref.read(selectedTaskIdProvider);
+    final task = taskId != null && seconds > 0
+        ? await ref.read(tasksProvider.notifier).find(taskId)
+        : ref.read(selectedTaskProvider);
 
     var milestoneHours = 0;
     var wasFirst = false;
@@ -427,6 +480,7 @@ class TimerController extends Notifier<TimerState> {
             // after the app re-read the list is written again rather
             // than added again.
             session: clock == null ? null : Task.sessionKey(clock.startedAt),
+            confirmed: confirmed,
           );
       final updated = ref
           .read(tasksProvider)

@@ -134,6 +134,56 @@ service cloud.firestore {
       return inv != null && inv.data.invitedBy == inviter;
     }
 
+    // ── A notice announces something happening in the SAME write ──────
+    //
+    // Each of these is true only while the write being judged creates (or,
+    // for an acceptance, makes) the thing a notice announces: absent before
+    // the write, present after it. A notice written on its own afterwards —
+    // the same "X sent you a friend request" a hundred times, off one
+    // standing request — finds the thing already there and is refused.
+
+    // The request itself: no friendship before, a pending one from the
+    // actor after.
+    function requestMadeNow(actor, target) {
+      return !exists(/databases/$(database)/documents/friendships/$(pairId(actor, target)))
+             && pendingRequestAfter(actor, target);
+    }
+
+    // The acceptance itself: pending before, accepted after.
+    function acceptedNow(actor, other) {
+      let before = get(/databases/$(database)/documents/friendships/$(pairId(actor, other)));
+      return before != null && before.data.status == 'pending'
+             && acceptedAfter(actor, other);
+    }
+
+    // The invite record itself: none before, naming the inviter after.
+    function invitedNow(actor, inviter) {
+      return !exists(/databases/$(database)/documents/invites/$(actor))
+             && invitedAfter(actor, inviter);
+    }
+
+    // The like itself: the actor's like on that post, absent before.
+    function likedNow(actor, postId) {
+      return !exists(/databases/$(database)/documents/posts/$(postId)/likes/$(actor))
+             && existsAfter(/databases/$(database)/documents/posts/$(postId)/likes/$(actor));
+    }
+
+    // The comment itself: absent before, the actor's own after.
+    function commentedNow(actor, postId, commentId) {
+      let after = getAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId));
+      return !exists(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId))
+             && after != null && after.data.authorUid == actor;
+    }
+
+    // The milestone post itself: absent before, the actor's own milestone
+    // after.
+    function milestonePostedNow(actor, postId) {
+      let after = getAfter(/databases/$(database)/documents/posts/$(postId));
+      return !exists(/databases/$(database)/documents/posts/$(postId))
+             && after != null && after.data.authorUid == actor
+             && after.data.type == 'milestone';
+    }
+
     // Whether `handle` is claimed by `uid` in the usernames index. A public
     // profile that could name any handle would be an impersonation vector:
     // the handle is the name everything else in the app goes by.
@@ -391,6 +441,13 @@ service cloud.firestore {
     // a friend, a request to the person asked, an acceptance to the one
     // who asked, an invite to the one who invited. Never to yourself. The
     // keys are exact per kind, and `at` is the server's clock.
+    //
+    // And only in the same write as what it announces (the ...Now
+    // functions above): a request with the request, an acceptance with
+    // the accept, a like with the like, a comment or reply with that
+    // comment, a milestone with that post, an invite with the invite
+    // record. Each notice can push to a phone, so one that could be
+    // written again later, on its own, would be a way to spam one.
     match /notifications/{recipientUid}/items/{itemId} {
       // The recipient, and the person who caused it. The actor's grant is
       // what lets a leaving account take its name out of everyone else's
@@ -412,22 +469,25 @@ service cloud.firestore {
                       (
                         request.resource.data.type == 'request'
                         && request.resource.data.keys().hasOnly(['type', 'actorUid', 'actorHandle', 'at'])
-                        && pendingRequestAfter(request.auth.uid, recipientUid)
+                        && requestMadeNow(request.auth.uid, recipientUid)
                       ) || (
                         request.resource.data.type == 'accepted'
                         && request.resource.data.keys().hasOnly(['type', 'actorUid', 'actorHandle', 'at'])
-                        && acceptedAfter(request.auth.uid, recipientUid)
+                        && acceptedNow(request.auth.uid, recipientUid)
                       ) || (
                         request.resource.data.type == 'like'
                         && request.resource.data.keys().hasOnly(['type', 'actorUid', 'actorHandle', 'postId', 'at'])
                         && request.resource.data.postId is string
                         && acceptedBetween(request.auth.uid, recipientUid)
+                        && likedNow(request.auth.uid, request.resource.data.postId)
                       ) || (
                         (request.resource.data.type == 'comment' || request.resource.data.type == 'reply')
                         && request.resource.data.keys().hasOnly(['type', 'actorUid', 'actorHandle', 'postId', 'commentId', 'at'])
                         && request.resource.data.postId is string
                         && request.resource.data.commentId is string
                         && acceptedBetween(request.auth.uid, recipientUid)
+                        && commentedNow(request.auth.uid, request.resource.data.postId,
+                                        request.resource.data.commentId)
                       ) || (
                         request.resource.data.type == 'milestone'
                         && request.resource.data.keys().hasOnly(['type', 'actorUid', 'actorHandle', 'postId', 'taskName', 'hours', 'at'])
@@ -435,10 +495,11 @@ service cloud.firestore {
                         && request.resource.data.taskName is string
                         && request.resource.data.hours is int
                         && acceptedBetween(request.auth.uid, recipientUid)
+                        && milestonePostedNow(request.auth.uid, request.resource.data.postId)
                       ) || (
                         request.resource.data.type == 'invite'
                         && request.resource.data.keys().hasOnly(['type', 'actorUid', 'actorHandle', 'at'])
-                        && invitedAfter(request.auth.uid, recipientUid)
+                        && invitedNow(request.auth.uid, recipientUid)
                       )
                     );
     }

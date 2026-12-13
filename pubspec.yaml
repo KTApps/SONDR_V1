@@ -63,6 +63,9 @@ dependencies:
   flutter_cache_manager: ^3.4.6
   path_provider: ^2.1.6
   package_info_plus: ^9.0.1
+  # Pinned to the release that shipped with firebase_core 4.10.0: a newer one
+  # moves the whole Firebase family with it.
+  firebase_crashlytics: 5.2.3
 
 dev_dependencies:
   flutter_test:

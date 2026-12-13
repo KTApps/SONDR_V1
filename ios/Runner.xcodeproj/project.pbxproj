@@ -362,6 +362,7 @@
 				3B06AD1E1E4923F5004D2608 /* Thin Binary */,
 				FC2B3F10B21C4144C65165D9 /* [CP] Embed Pods Frameworks */,
 				ABC8033F1ED94FE4F98677C0 /* [CP] Copy Pods Resources */,
+				5A0C3D1F2B7E4A9C8D6F1E20 /* Upload dSYMs to Crashlytics */,
 			);
 			buildRules = (
 			);
@@ -555,6 +556,30 @@
 			shellPath = /bin/sh;
 			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Runner/Pods-Runner-frameworks.sh\"\n";
 			showEnvVarsInLog = 0;
+		};
+		5A0C3D1F2B7E4A9C8D6F1E20 /* Upload dSYMs to Crashlytics */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}",
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Resources/DWARF/${PRODUCT_NAME}",
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Info.plist",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/GoogleService-Info.plist",
+				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",
+			);
+			name = "Upload dSYMs to Crashlytics";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Upload this build's dSYMs to Crashlytics, so a native crash reads as\n# function names. Release and Profile only: Debug makes no dSYM. Never a\n# reason for the build to fail: offline, it warns and the build goes on.\nif [ \"${CONFIGURATION}\" = \"Debug\" ]; then exit 0; fi\necho \"SONDR: Crashlytics dSYM phase ran (${CONFIGURATION})\"\n\"${PODS_ROOT}/FirebaseCrashlytics/run\" || echo \"warning: Crashlytics dSYM upload did not complete; the build goes on\"\nexit 0\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

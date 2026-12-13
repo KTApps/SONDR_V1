@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'app.dart';
 import 'core/backend.dart';
+import 'core/crash_reporting.dart';
 import 'features/first_run/first_run.dart';
 import 'features/photos/work_links.dart';
 import 'features/presence/presence_writer.dart';
@@ -35,6 +36,8 @@ Future<void> main() async {
       await Firebase.initializeApp(
         options: DefaultFirebaseOptions.currentPlatform,
       );
+      // First, so anything that fails from here on is reported.
+      await startCrashReporting();
       accountBeforeLaunch = FirebaseAuth.instance.currentUser != null;
       if (FirebaseAuth.instance.currentUser == null) {
         await FirebaseAuth.instance.signInAnonymously();

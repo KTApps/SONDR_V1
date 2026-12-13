@@ -1,3 +1,4 @@
+import '../../core/utils/date.dart';
 import 'models/task.dart';
 
 /// Data-access seam for tasks. The app depends only on this interface; today it
@@ -12,7 +13,12 @@ abstract interface class TasksRepository {
   /// Creates a new task with [name] and returns it.
   Future<Task> create(String name);
 
-  /// Persists changes to an existing task (e.g. after logging time).
+  /// Writes the WHOLE task from the caller's copy of it.
+  ///
+  /// Not how time is logged, a task archived or renamed: a whole-task write
+  /// puts this phone's copy of every field over whatever another phone has
+  /// written since. Those go through [TaskFieldWrites]. Left for a
+  /// repository that can do nothing finer (see [WholeTaskWrites]).
   Future<void> save(Task task);
 
   /// Calls [taskId] [name]. The task's own document, and the name each of
@@ -24,4 +30,83 @@ abstract interface class TasksRepository {
   /// Removes the task document itself. Everything that hangs off a task —
   /// photos, collages — is someone else's to remove; see `deleteTask`.
   Future<void> delete(String taskId);
+}
+
+/// Changes to a task that touch only the fields they are about.
+///
+/// A task is one document that two phones on the same account can both
+/// write. Crediting used to be read-modify-write over this phone's copy of
+/// the whole task: a Stop wrote back every day's total as this phone last
+/// saw it, plus the session, and with them its idea of the name and the
+/// archive flag. Whatever the other phone had logged that day was gone,
+/// and a task it had archived or renamed came back.
+///
+/// So each change here names its own fields and nothing else, and time is
+/// ADDED by the server rather than set by the client.
+abstract interface class TaskFieldWrites {
+  /// Add [seconds] to [taskId]'s total for [day] (a `DayKey`), and remember
+  /// [session] as credited — in ONE write, so the time and the record that
+  /// it was counted cannot land apart.
+  ///
+  /// An addition is not idempotent, so the caller must not send the same
+  /// session's seconds twice; it asks the task whether [session] is already
+  /// credited first. With [seconds] at 0 nothing is added: that is the
+  /// retry of a credit already made, a write that changes nothing and is
+  /// acknowledged only after the one before it.
+  ///
+  /// Must fail, not create, when the task no longer exists.
+  Future<void> credit(
+    String taskId, {
+    required String day,
+    required int seconds,
+    String? session,
+  });
+
+  /// Drop [sessions] from the credited ones the task remembers, so the list
+  /// stays bounded.
+  Future<void> forgetCredits(String taskId, List<String> sessions);
+
+  /// Put [taskId] away, or bring it back. The flag only.
+  Future<void> setArchived(String taskId, bool archived);
+}
+
+/// [TaskFieldWrites] over a repository that can only write whole tasks.
+///
+/// The in-memory stand-ins the tests use are single-writer, so reading the
+/// task back and saving the changed copy is the same thing there. Neither
+/// real repository goes through this.
+class WholeTaskWrites implements TaskFieldWrites {
+  const WholeTaskWrites(this._repo);
+
+  final TasksRepository _repo;
+
+  Future<Task?> _find(String taskId) async =>
+      (await _repo.fetchAll()).where((t) => t.id == taskId).firstOrNull;
+
+  @override
+  Future<void> credit(
+    String taskId, {
+    required String day,
+    required int seconds,
+    String? session,
+  }) async {
+    final task = await _find(taskId);
+    if (task == null) throw StateError('No task $taskId to credit');
+    final when = DayKey.parse(day);
+    await _repo.save(
+      session == null
+          ? task.addingSeconds(seconds, when)
+          : task.crediting(session, seconds, when),
+    );
+  }
+
+  @override
+  Future<void> forgetCredits(String taskId, List<String> sessions) async {}
+
+  @override
+  Future<void> setArchived(String taskId, bool archived) async {
+    final task = await _find(taskId);
+    if (task == null) throw StateError('No task $taskId to archive');
+    await _repo.save(task.archivedAs(archived));
+  }
 }

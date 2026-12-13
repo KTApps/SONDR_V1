@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sondr/core/crash_reporting.dart';
 import 'package:sondr/core/backend.dart';
 import 'package:sondr/core/theme/app_theme.dart';
 import 'package:sondr/core/theme/greyscale_tokens.dart';
@@ -235,6 +236,38 @@ void main() {
       expect(store.resets, ['onboarding']);
       await tapRow("Reset what's new");
       expect(store.resets, ['onboarding', 'whatsNew']);
+    });
+  });
+
+  // Kept here for the panel's harness. Pressing it crashes for real in the
+  // app; here the seam records the press instead.
+  group('crash reporting', () {
+    testWidgets('the debug panel\'s "Send a test crash" crashes through Crashlytics', (tester) async {
+      var crashes = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            firstRunStoreProvider.overrideWithValue(_Store()),
+            tasksRepositoryProvider.overrideWithValue(_Tasks(const [])),
+            sessionStoreProvider.overrideWithValue(_NoStore()),
+            testCrashProvider.overrideWithValue(() => crashes++),
+          ],
+          child: MaterialApp(theme: AppTheme.dark(), home: const DebugPanel()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final row = find.text('Send a test crash');
+      await tester.scrollUntilVisible(row, 100, scrollable: find.byType(Scrollable).first);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(crashes, 1);
+    });
+
+    test('build_type says which build; nothing is collected in debug mode', () {
+      expect(crashBuildType(debugTools: true), 'debug_tools');
+      expect(crashBuildType(debugTools: false), 'store');
+      expect(crashCollectionEnabled(debugMode: true), isFalse);
+      expect(crashCollectionEnabled(debugMode: false), isTrue);
     });
   });
 

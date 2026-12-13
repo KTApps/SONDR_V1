@@ -73,12 +73,29 @@ void main() {
       expect(c.read(timerControllerProvider).holdsHome, isFalse);
     });
 
-    test('a Stop whose credit fails keeps the session, and is not left stopping', () async {
+    test('a Stop whose credit is queued, not confirmed, still finishes', () async {
+      // Stop used to wait for the server and keep the session when it did
+      // not answer — which, offline, was for ever. The credit is in the
+      // local copy; the session goes, and the unanswered write is caught.
       final c = container();
       final timer = await sessionOn(c);
       now = t0.add(const Duration(minutes: 30));
       tasks.queueWithoutConfirming = true;
-      await expectLater(timer.stop(), throwsA(isA<Object>()));
+      final outcome = await timer.stop();
+      expect(outcome.loggedSeconds, 1800);
+      expect(totalOf(), 1800, reason: 'the cache did not take the write');
+      final state = c.read(timerControllerProvider);
+      expect(state.stopping, isFalse);
+      expect(state.status, TimerStatus.idle);
+      expect(state.holdsHome, isFalse);
+    });
+
+    test('a credit that must be confirmed and is not keeps the session', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(minutes: 30));
+      tasks.queueWithoutConfirming = true;
+      await expectLater(timer.commitKeepingSession(), throwsA(isA<Object>()));
       final state = c.read(timerControllerProvider);
       expect(state.stopping, isFalse);
       expect(state.status, TimerStatus.running);

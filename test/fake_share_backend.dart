@@ -29,7 +29,7 @@ class FakeShareBackend implements ShareBackend {
   final List<String> deletedPending = [];
   final List<Photo> savedPhotos = [];
   final List<(String, int, String)> crossings = [];
-  final List<List<String>> notices = [];
+  final List<String> writes = [];
   final List<String> covers = [];
   final List<List<String>> tagged = [];
   final List<List<String>> deleted = [];
@@ -93,26 +93,16 @@ class FakeShareBackend implements ShareBackend {
     return ['me', 'a', 'b'];
   }
 
-  final Set<String> _noticed = {};
-
-  /// The post and the notices land together; as the rules make it, a
-  /// notice is created under the post's id and can never be updated, so
-  /// a rerun of a write that landed is refused — and, the post being
-  /// there, taken as done.
+  /// The post, alone. As the rules make it, a post can be created and
+  /// never rewritten, so a rerun of a write that landed is refused — and,
+  /// the post being there, taken as done. [writes] counts the writes that
+  /// landed: one per post, however often the job reran.
   @override
-  Future<void> createPost(
-    ShareJob job,
-    Map<String, dynamic> doc, {
-    required PostAuthor author,
-    required List<String> friends,
-  }) async {
+  Future<void> createPost(ShareJob job, Map<String, dynamic> doc) async {
     _maybeFail('createPost');
-    if (friends.isNotEmpty && !_noticed.add(job.postId)) {
-      if (posts.containsKey(job.postId)) return;
-      throw StateError('notices refused');
-    }
+    if (writes.contains(job.postId) && posts.containsKey(job.postId)) return;
     posts[job.postId] = doc;
-    if (friends.isNotEmpty) notices.add(friends);
+    writes.add(job.postId);
   }
 
   @override

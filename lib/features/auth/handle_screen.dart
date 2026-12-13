@@ -92,15 +92,17 @@ class _HandleScreenState extends ConsumerState<HandleScreen> {
       _error = null;
     });
     try {
-      await repo.claimHandle(
+      final claimed = await repo.claimHandle(
         uid: uid,
         handle: handle,
         displayName: widget.suggestedDisplayName,
       );
+      // The profile follows its document; this only hurries it.
       ref.invalidate(currentProfileProvider);
       // The handle is what a profile is found by, and the rules check it
-      // against the usernames index — so publish it the moment it is ours.
-      unawaited(ref.read(publishPublicProfileProvider)());
+      // against the usernames index — so publish it the moment it is ours,
+      // with the handle in hand rather than a read that may lag it.
+      unawaited(ref.read(publishClaimedHandleProvider)(claimed));
       if (!mounted) return;
       if (widget.afterSignUp) {
         // One more question, asked once, while the account is new. It

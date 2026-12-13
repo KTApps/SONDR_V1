@@ -8,7 +8,7 @@ import 'tasks_repository.dart';
 /// as the [Task] model, so the per-day pie split and milestone maths are
 /// unchanged. A numeric `createdAt` preserves insertion order so a task keeps
 /// its ring tone across days.
-class FirestoreTasksRepository implements TasksRepository {
+class FirestoreTasksRepository implements TasksRepository, TaskFieldWrites {
   FirestoreTasksRepository({required this.db, required this.uid});
 
   final FirebaseFirestore db;
@@ -72,5 +72,43 @@ class FirestoreTasksRepository implements TasksRepository {
   Future<void> save(Task task) async {
     // Merge so the createdAt ordering key is preserved.
     await _col.doc(task.id).set(task.toMap(), SetOptions(merge: true));
+  }
+
+  /// `update`, so a task deleted on another phone is not brought back as a
+  /// document with nothing but a day's seconds in it: the write fails with
+  /// not-found instead. And one write, so the seconds and the session's key
+  /// are applied together or not at all — offline included, where the pair
+  /// waits in the queue as one mutation.
+  ///
+  /// The day is addressed as a FieldPath rather than a dotted string, so
+  /// nothing in a key can be read as a separator.
+  @override
+  Future<void> credit(
+    String taskId, {
+    required String day,
+    required int seconds,
+    String? session,
+  }) async {
+    final changes = <Object, Object?>{
+      if (seconds > 0)
+        FieldPath(['secondsByDay', day]): FieldValue.increment(seconds),
+      if (session != null)
+        'creditedSessions': FieldValue.arrayUnion([session]),
+    };
+    if (changes.isEmpty) return;
+    await _col.doc(taskId).update(changes);
+  }
+
+  @override
+  Future<void> forgetCredits(String taskId, List<String> sessions) async {
+    if (sessions.isEmpty) return;
+    await _col.doc(taskId).update({
+      'creditedSessions': FieldValue.arrayRemove(sessions),
+    });
+  }
+
+  @override
+  Future<void> setArchived(String taskId, bool archived) async {
+    await _col.doc(taskId).update({'archived': archived});
   }
 }

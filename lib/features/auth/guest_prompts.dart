@@ -8,6 +8,7 @@ import '../../core/utils/figma_scale.dart';
 import '../../shared/sondr_action.dart';
 import '../../core/utils/duration_format.dart';
 import '../profile/profile_providers.dart';
+import '../timer/timer_controller.dart';
 import 'auth_screen.dart';
 
 /// Lifetime tracked time at which a guest is nudged to create an account.
@@ -91,12 +92,52 @@ bool requireAccount(
 }
 
 /// Before a guest signs into an *existing* account — which switches to that
-/// account and abandons the guest's data — confirm if they've tracked anything.
-/// Returns true to go ahead.
-Future<bool> confirmReplaceGuestData(BuildContext context, WidgetRef ref) async {
-  if (!ref.read(isGuestProvider)) return true;
-  final tracked = ref.read(lifetimeDurationProvider);
-  if (tracked.inSeconds <= 0) return true;
+/// account and abandons the guest's data — confirm if they've tracked anything
+/// or have a session going. Returns true to go ahead.
+Future<bool> confirmReplaceGuestData(BuildContext context, WidgetRef ref) =>
+    confirmReplaceGuestDataIn(
+      Navigator.of(context),
+      ProviderScope.containerOf(context, listen: false),
+    );
+
+/// What the question says, or null when there is nothing to ask about.
+///
+/// A session counts as well as logged time: signing in throws it away
+/// (see `endLeftoverSession`), and a first session has nothing logged yet.
+@visibleForTesting
+String? replaceGuestBody({required Duration tracked, required bool inSession}) {
+  if (tracked.inSeconds > 0) {
+    final lost = 'You have ${DurationFormat.hm(tracked)} tracked as a guest. '
+        'Signing in replaces it, and this progress is lost.';
+    return inSession ? '$lost Your session in progress ends too.' : lost;
+  }
+  if (inSession) {
+    return 'You have a session in progress as a guest. '
+        'Signing in ends it, and its time is lost.';
+  }
+  return null;
+}
+
+/// [confirmReplaceGuestData] for a caller whose own widget may be gone by
+/// the time the question is asked.
+///
+/// The Apple button asks this in the MIDDLE of an account switch — only
+/// Apple's answer says whether the identity already has an account — and
+/// by then the switch has blanked the page the button was on, so its
+/// context and ref are dead. The navigator and the container outlive it.
+Future<bool> confirmReplaceGuestDataIn(
+  NavigatorState navigator,
+  ProviderContainer container,
+) async {
+  if (!container.read(isGuestProvider)) return true;
+  final tracked = container.read(lifetimeDurationProvider);
+  final body = replaceGuestBody(
+    tracked: tracked,
+    inSession: container.read(timerControllerProvider).isActive,
+  );
+  if (body == null) return true;
+  final context = navigator.overlay?.context;
+  if (!navigator.mounted || context == null) return false;
 
   final tokens = GreyscaleTokens.of(context);
   final theme = Theme.of(context);
@@ -127,8 +168,7 @@ Future<bool> confirmReplaceGuestData(BuildContext context, WidgetRef ref) async 
             ),
             SizedBox(height: kSpacingSection * scale),
             Text(
-              'You have ${DurationFormat.hm(tracked)} tracked as a guest. '
-              'Signing in replaces it, and this progress is lost.',
+              body,
               style: theme.textTheme.bodyMedium?.copyWith(
                 fontSize: 13 * scale,
                 color: tokens.textSecondary,

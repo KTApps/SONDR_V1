@@ -385,6 +385,52 @@ double ringProgressOf(List<Task> tasks) {
   return (best.clamp(0.0, 1.0) * 100).roundToDouble() / 100;
 }
 
+/// Publish straight after a handle is claimed, with the handle JUST CLAIMED.
+///
+/// Not a re-read: the copy the app holds can lag the claim, and a publish
+/// that read "no handle" wrote nothing at all — the first handle a new
+/// account claimed never reached its public profile. The photo comes from
+/// the copy held, since a claim does not touch it.
+///
+/// Only for an account: a guest is waited for briefly (the sign-up that
+/// made it an account may still be settling), and otherwise left to the
+/// next publish. The logged time is waited for too, but not for ever: the
+/// handle is what has to be there for friends, and a figure that could
+/// not be read yet is put right by the next publish — the app going to the
+/// background, or the next session logged.
+Future<void> publishClaimedHandle(Ref ref, Profile claimed) async {
+  try {
+    for (var i = 0; ref.read(isGuestProvider); i++) {
+      if (i >= 20) return;
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    final repo = ref.read(publicProfilesRepositoryProvider);
+    if (repo == null || repo.uid != claimed.uid) return;
+    final held = ref.read(currentProfileProvider).value;
+    final kept = held?.uid == claimed.uid ? held : null;
+    final profile = Profile(
+      uid: claimed.uid,
+      username: claimed.username,
+      displayName: claimed.displayName,
+      photoUrl: kept?.photoUrl,
+      photoPath: kept?.photoPath,
+      photoSourceId: kept?.photoSourceId,
+    );
+    final tasks = await ref.read(tasksProvider.future).timeout(
+      const Duration(seconds: 10),
+      onTimeout: () => ref.read(tasksProvider).value ?? const <Task>[],
+    );
+    await publishTo(repo, profile: profile, tasks: tasks);
+  } catch (e) {
+    debugPrint('SONDR publish claimed handle error: ${e.runtimeType}');
+  }
+}
+
+/// [publishClaimedHandle] as a callable, for the handle screen and its tests.
+final publishClaimedHandleProvider = Provider<Future<void> Function(Profile)>(
+  (ref) => (claimed) => publishClaimedHandle(ref, claimed),
+);
+
 /// Publishing as a callable, so a caller decides when it runs and a test can
 /// stand in for it.
 final publishPublicProfileProvider = Provider<Future<void> Function()>(

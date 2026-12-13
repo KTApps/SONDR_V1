@@ -2,9 +2,12 @@ import { initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { logger } from "firebase-functions";
+import { defineString } from "firebase-functions/params";
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
 
+import { fanOutMilestone } from "./milestone";
 import { handleNotice, type Notice, type PushSender } from "./push";
+import { adminsOf, handleReport, type Report } from "./report";
 
 initializeApp();
 
@@ -14,6 +17,20 @@ initializeApp();
  * the data.
  */
 const REGION = "europe-west1";
+
+/**
+ * Who hears about a new report: comma-separated uids, set per project in
+ * functions/.env.<projectId> (ADMIN_UIDS=uid1,uid2). Empty means nobody,
+ * and nothing fails.
+ */
+const ADMIN_UIDS = defineString("ADMIN_UIDS", { default: "" });
+
+const inEmulator = () => process.env.FUNCTIONS_EMULATOR === "true";
+
+/** In the emulator, what a function concluded, so a test waits for an answer rather than a clock. */
+async function recordOutcome(id: string, outcome: string | number): Promise<void> {
+  if (inEmulator()) await getFirestore().doc(`_pushOutcomes/${id}`).set({ outcome });
+}
 
 /** FCM, to APNs. No badge; a post's pushes threaded together. */
 const fcm: PushSender = {
@@ -65,7 +82,7 @@ export const pushOnNotice = onDocumentCreated(
   async (event) => {
     const snap = event.data;
     if (!snap) return;
-    const sender = process.env.FUNCTIONS_EMULATOR === "true" ? outbox : fcm;
+    const sender = inEmulator() ? outbox : fcm;
     const outcome = await handleNotice(
       getFirestore(),
       sender,
@@ -74,12 +91,38 @@ export const pushOnNotice = onDocumentCreated(
       snap.data() as Notice,
     );
     logger.info("push", { outcome, type: snap.get("type") });
-    // In the emulator, the outcome too, so a test of "sends nothing" waits
-    // for an answer rather than for a clock.
-    if (process.env.FUNCTIONS_EMULATOR === "true") {
-      await getFirestore()
-        .doc(`_pushOutcomes/${event.params.uid}_${event.params.id}`)
-        .set({ outcome });
-    }
+    await recordOutcome(`${event.params.uid}_${event.params.id}`, outcome);
+  },
+);
+
+/**
+ * A new milestone post: its notices, one per friend it reaches. From 116
+ * the app writes the post alone; see milestone.ts.
+ */
+export const milestoneNotices = onDocumentCreated(
+  { document: "posts/{postId}", region: REGION },
+  async (event) => {
+    if (event.data?.get("type") !== "milestone") return;
+    const written = await fanOutMilestone(getFirestore(), event.params.postId);
+    logger.info("milestone notices", { written });
+    await recordOutcome(`fanout_${event.params.postId}`, written);
+  },
+);
+
+/** A new report: a push to the admins' phones. */
+export const reportAlert = onDocumentCreated(
+  { document: "reports/{reportId}", region: REGION },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const outcome = await handleReport(
+      getFirestore(),
+      inEmulator() ? outbox : fcm,
+      event.params.reportId,
+      snap.data() as Report,
+      adminsOf(ADMIN_UIDS.value()),
+    );
+    logger.info("report alert", { outcome });
+    await recordOutcome(`report_${event.params.reportId}`, outcome);
   },
 );

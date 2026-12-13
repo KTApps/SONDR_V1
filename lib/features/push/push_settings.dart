@@ -146,10 +146,11 @@ class PushRegistrar {
       _refresh = null;
       return;
     }
-    final token = await platform.token();
-    if (token == null) return;
-    await backend.saveToken(token);
-    _token = token;
+    // The account a refreshed token belongs on, and the listener for one,
+    // BEFORE the token is asked for: on a first launch iOS has often not
+    // handed the token over yet, and the early return below used to leave
+    // nothing listening for the moment it did — the phone stayed off the
+    // account until the next launch.
     _on = backend;
     _refresh ??= platform.tokenRefresh.listen((next) {
       _last = _last.then((_) async {
@@ -163,20 +164,39 @@ class PushRegistrar {
         debugPrint('SONDR push token refresh: $e');
       });
     });
+    final token = await platform.token();
+    if (token == null) return;
+    await backend.saveToken(token);
+    _token = token;
   }
 
   /// Take this phone off the account, as it is now — before signing out,
   /// so the delete goes as the account that wrote it.
+  ///
+  /// Whether or not THIS launch put it there. The token outlives the
+  /// process: a launch that never registered — iOS had not answered yet,
+  /// the write failed, permission was read late — still leaves an earlier
+  /// launch's document under the account, and signing out without removing
+  /// it sent that account's pushes to whoever used the phone next. So the
+  /// phone's token is read from the platform, and removed along with the
+  /// one this launch wrote, if they differ.
   Future<void> unregister() {
+    // Read now, while the account that is leaving is still the account.
+    final backend = _ref.read(pushBackendProvider);
+    final platform = _ref.read(pushPlatformProvider);
     _last = _last.then((_) async {
       // Not waited for: the removal must not hang on a stream closing.
       unawaited(_refresh?.cancel());
       _refresh = null;
-      final token = _token;
-      final on = _on;
+      final written = _token;
+      final on = _on ?? backend;
       _token = null;
       _on = null;
-      if (token != null && on != null) await on.removeToken(token);
+      if (on == null) return;
+      final tokens = <String>{?written, ?await platform?.token()};
+      for (final token in tokens) {
+        await on.removeToken(token);
+      }
     }).catchError((Object e) {
       debugPrint('SONDR push unregister: $e');
     });

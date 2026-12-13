@@ -27,6 +27,7 @@ class SessionClock {
     this.taskName,
     this.taskSecondsBefore = 0,
     this.confirmedAt = Duration.zero,
+    this.pauses = const [],
   });
 
   /// When Start was first pressed.
@@ -60,6 +61,18 @@ class SessionClock {
   /// stops it asking again on every glance, without stopping it asking
   /// again later.
   final Duration confirmedAt;
+
+  /// When each finished pause was, oldest first.
+  ///
+  /// [pausedTotal] says how long was spent paused and not when, which is
+  /// all a session ending now needs. "Set end time" ends it earlier, and
+  /// then when matters: a pause taken after the chosen end is not part of
+  /// the session and used to be taken off it anyway. Both sides that
+  /// resume a session — this class and the Lock Screen's intent — add to
+  /// the list as they add to the total. A session resumed by a build that
+  /// did not has paused time with no place on the clock; see
+  /// [loggedUntil].
+  final List<PauseSpan> pauses;
 
   bool get isPaused => pausedAt != null;
 
@@ -97,9 +110,13 @@ class SessionClock {
     final since = pausedAt;
     if (since == null) return this;
     final waited = now.difference(since);
+    // A clock moved backwards cannot subtract time: a negative pause
+    // counts as none, and is not recorded as one.
+    if (waited <= Duration.zero) return copyWith(clearPausedAt: true);
     return copyWith(
-      pausedTotal: pausedTotal + (waited.isNegative ? Duration.zero : waited),
+      pausedTotal: pausedTotal + waited,
       clearPausedAt: true,
+      pauses: [...pauses, PauseSpan(since, now)],
     );
   }
 
@@ -115,6 +132,7 @@ class SessionClock {
     String? taskName,
     int? taskSecondsBefore,
     Duration? confirmedAt,
+    List<PauseSpan>? pauses,
   }) => SessionClock(
     startedAt: startedAt,
     pausedTotal: pausedTotal ?? this.pausedTotal,
@@ -123,15 +141,34 @@ class SessionClock {
     taskName: taskName ?? this.taskName,
     taskSecondsBefore: taskSecondsBefore ?? this.taskSecondsBefore,
     confirmedAt: confirmedAt ?? this.confirmedAt,
+    pauses: pauses ?? this.pauses,
   );
 
   /// The time logged if the session ended at [end].
   ///
   /// The same arithmetic as [elapsedAt] — paused time comes off either way
   /// — so a corrected end time cannot smuggle in a different definition of
-  /// how long the work took.
+  /// how long the work took. But only the paused time BEFORE [end]: start
+  /// at 9, pause 12 to 1, "I actually stopped at 11" is two hours' work,
+  /// and taking the lunch hour off it logged one.
+  ///
+  /// Paused time with no place on the clock — [pausedTotal] beyond what
+  /// [pauses] accounts for, from a session resumed by a build that kept no
+  /// list — comes off in full, as it always did: it cannot be shown to
+  /// have happened after [end].
   Duration loggedUntil(DateTime end) {
-    final raw = end.difference(startedAt) - pausedTotal - _pauseSoFar(end);
+    var placed = Duration.zero;
+    var before = Duration.zero;
+    for (final pause in pauses) {
+      placed += pause.length;
+      before += pause.lengthBefore(end);
+    }
+    final unplaced = pausedTotal - placed;
+    final raw =
+        end.difference(startedAt) -
+        before -
+        (unplaced.isNegative ? Duration.zero : unplaced) -
+        _pauseSoFar(end);
     return raw.isNegative ? Duration.zero : raw;
   }
 
@@ -150,6 +187,7 @@ class SessionClock {
     if (taskName != null) 'taskName': taskName,
     if (taskSecondsBefore > 0) 'taskSecondsBefore': taskSecondsBefore,
     if (confirmedAt > Duration.zero) 'confirmedMs': confirmedAt.inMilliseconds,
+    if (pauses.isNotEmpty) 'pauses': [for (final p in pauses) p.toList()],
   };
 
   static SessionClock? fromMap(Map<String, dynamic>? map) {
@@ -175,6 +213,10 @@ class SessionClock {
             ? map['confirmedMs'] as int
             : 0,
       ),
+      pauses: [
+        if (map['pauses'] case final List<dynamic> spans)
+          for (final span in spans) ?PauseSpan.fromList(span),
+      ],
     );
   }
 
@@ -189,5 +231,40 @@ class SessionClock {
     } catch (_) {
       return null;
     }
+  }
+}
+
+/// One finished pause: from the moment it began to the moment it ended.
+class PauseSpan {
+  const PauseSpan(this.from, this.to);
+
+  final DateTime from;
+  final DateTime to;
+
+  Duration get length => to.difference(from);
+
+  /// How much of this pause had happened by [end].
+  Duration lengthBefore(DateTime end) {
+    if (!end.isAfter(from)) return Duration.zero;
+    return (end.isBefore(to) ? end : to).difference(from);
+  }
+
+  /// `[fromMs, toMs]`, as `sondr.session` holds it.
+  List<int> toList() => [
+    from.millisecondsSinceEpoch,
+    to.millisecondsSinceEpoch,
+  ];
+
+  /// Null for anything that is not a pause: the wrong shape, or one that
+  /// ends before it begins.
+  static PauseSpan? fromList(Object? raw) {
+    if (raw is! List || raw.length != 2) return null;
+    final from = raw[0];
+    final to = raw[1];
+    if (from is! int || to is! int || to <= from) return null;
+    return PauseSpan(
+      DateTime.fromMillisecondsSinceEpoch(from),
+      DateTime.fromMillisecondsSinceEpoch(to),
+    );
   }
 }

@@ -13,6 +13,7 @@ import '../friends/models/friendship.dart';
 import '../profile/friend_status.dart';
 import '../profile/other_profile_screen.dart';
 import '../profile/profile_action_bar.dart';
+import '../profile/public_profile.dart';
 import 'notifications_repository.dart';
 import 'notifications_view.dart';
 
@@ -199,7 +200,9 @@ class _NotificationsPageState extends ConsumerState<NotificationsPage> {
                   ),
                   children: [
                     TextSpan(
-                        text: '${n.actorHandle} ',
+                        // Who they are now, not who the notice was
+                        // written by: a notice is never rewritten.
+                        text: '${liveHandle(ref, n.actorUid, n.actorHandle)} ',
                         style: TextStyle(
                           fontWeight: FontWeight.w700,
                           color: tokens.textPrimary,

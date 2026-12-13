@@ -79,8 +79,9 @@ void removeFriendMirror(
 Future<void> reconcileFriendMirror(
   FirebaseFirestore db,
   String uid,
-  List<Friendship> friendships,
-) async {
+  List<Friendship> friendships, {
+  @visibleForTesting Future<void> Function(WriteBatch batch)? commit,
+}) async {
   if (!friendships.any((f) => f.isAccepted)) return;
   final mine = await db
       .collection('publicProfiles')
@@ -93,12 +94,29 @@ Future<void> reconcileFriendMirror(
     have: {for (final d in mine.docs) d.id},
   );
   if (missing.isEmpty) return;
-  final batch = db.batch();
-  for (final other in missing) {
-    addFriendMirror(batch, db, uid, other);
+  // In chunks: each pair makes the rules read its friendship, one write
+  // may read 20 documents at most, and 21 missing pairs in one batch were
+  // refused whole — on every launch, so the list never repaired itself. A
+  // chunk that fails does not stop the others; what it left is still
+  // missing at the next launch.
+  Object? failed;
+  for (var i = 0; i < missing.length; i += kMirrorPairsPerBatch) {
+    final batch = db.batch();
+    for (final other in missing.skip(i).take(kMirrorPairsPerBatch)) {
+      addFriendMirror(batch, db, uid, other);
+    }
+    try {
+      await (commit ?? (b) => b.commit())(batch);
+    } catch (e) {
+      failed ??= e;
+    }
   }
-  await batch.commit();
+  if (failed != null) throw failed;
 }
+
+/// Pairs per repair batch — under the 20 documents the rules may read for
+/// one write.
+const int kMirrorPairsPerBatch = 19;
 
 /// Which of my accepted friendships my own half of the mirror is missing.
 ///

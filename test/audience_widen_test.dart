@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sondr/features/friends/audience_widen.dart';
 
@@ -6,15 +7,18 @@ void main() {
   const me = 'me';
   late _Audiences store;
   late Set<String> blocked;
+  late Set<String> former;
 
   AudienceWidener widener() => AudienceWidener(
     uid: me,
     audiences: store,
     blocked: () async => blocked,
+    former: () async => former,
   );
 
   setUp(() {
     blocked = {};
+    former = {};
     store = _Audiences(
       posts: {
         'posts/p1': [me, 'old'],
@@ -82,7 +86,122 @@ void main() {
     expect(store.postBatches, 3);
     expect(store.largestBatch, lessThanOrEqualTo(AudienceWidener.batchLimit));
   });
+
+  /// From the audit of build 117 (#21): "comments follow their post" went
+  /// out as ONE batch, each comment made the rules read its post, and a
+  /// write may read 20 — so 21 comments were refused whole on every launch,
+  /// and one post that could not be read ended the run before any write.
+  group('comments follow their posts, whatever happens to one of them', () {
+    /// [n] comments of mine, each under its own post by somebody else, each
+    /// post having since let 'late' in.
+    _Audiences many(int n) => _Audiences(
+      posts: const {},
+      comments: {
+        for (var i = 0; i < n; i++) 'posts/x$i/comments/c': ('posts/x$i', [me, 'a']),
+      },
+      others: {for (var i = 0; i < n; i++) 'posts/x$i': [me, 'a', 'late']},
+    );
+
+    test('19 to a write — the rules read one post per comment, 20 at most',
+        () async {
+      store = many(45);
+      expect(await widener().widen({'new'}), isTrue);
+      expect(AudienceWidener.commentBatchLimit, 19);
+      expect(store.commentBatchSizes, [19, 19, 7]);
+      for (var i = 0; i < 45; i++) {
+        expect(store.comments['posts/x$i/comments/c']!.$2, [me, 'a', 'late']);
+      }
+    });
+
+    test('a post I can no longer read is skipped, and the rest go through',
+        () async {
+      store = many(5)..unreadable.add('posts/x1');
+      expect(await widener().widen({'new'}), isTrue,
+          reason: 'refused today is refused tomorrow: nothing to retry');
+      expect(store.comments['posts/x1/comments/c']!.$2, [me, 'a']);
+      for (final i in [0, 2, 3, 4]) {
+        expect(store.comments['posts/x$i/comments/c']!.$2, [me, 'a', 'late']);
+      }
+    });
+
+    test('a post that is gone leaves its comment alone', () async {
+      store = many(3)..gone.add('posts/x0');
+      expect(await widener().widen({'new'}), isTrue);
+      expect(store.comments['posts/x0/comments/c']!.$2, [me, 'a']);
+      expect(store.comments['posts/x2/comments/c']!.$2, [me, 'a', 'late']);
+    });
+
+    test('one refused comment costs that one, not its batch nor the next',
+        () async {
+      store = many(45)..refusedComments.add('posts/x3/comments/c');
+      expect(await widener().widen({'new'}), isTrue);
+      expect(store.comments['posts/x3/comments/c']!.$2, [me, 'a']);
+      for (var i = 0; i < 45; i++) {
+        if (i == 3) continue;
+        expect(store.comments['posts/x$i/comments/c']!.$2, [me, 'a', 'late'],
+            reason: 'comment $i');
+      }
+    });
+
+    test('a batch the network dropped: the others still go, and it is not done',
+        () async {
+      store = many(45)..droppedCommentBatches.add(1);
+      expect(await widener().widen({'new'}), isFalse,
+          reason: 'the reconcile must come back for it');
+      expect(store.comments['posts/x0/comments/c']!.$2, [me, 'a', 'late']);
+      expect(store.comments['posts/x44/comments/c']!.$2, [me, 'a', 'late'],
+          reason: 'the batch after the dropped one');
+    });
+
+    test('a post read the network dropped is not done either', () async {
+      store = many(3)..droppedReads.add('posts/x1');
+      expect(await widener().widen({'new'}), isFalse);
+      expect(store.comments['posts/x2/comments/c']!.$2, [me, 'a', 'late']);
+    });
+
+    test('one refused post costs that one', () async {
+      store = _Audiences(
+        posts: {for (var i = 0; i < 6; i++) 'posts/p$i': [me]},
+        comments: const {},
+        others: const {},
+      )..refusedPosts.add('posts/p2');
+      expect(await widener().widen({'new'}), isTrue);
+      expect(store.posts['posts/p2'], [me]);
+      for (final i in [0, 1, 3, 4, 5]) {
+        expect(store.posts['posts/p$i'], [me, 'new']);
+      }
+    });
+
+    test('a comment never follows its post back to somebody I blocked or lost',
+        () async {
+      // A mutual friend's post still reaches both of them.
+      store = _Audiences(
+        posts: const {},
+        comments: {
+          'posts/x/comments/c1': ('posts/x', [me, 'a']),
+          'posts/y/comments/c2': ('posts/y', [me, 'a']),
+          'posts/z/comments/c3': ('posts/z', [me, 'a']),
+        },
+        others: {
+          'posts/x': [me, 'a', 'ex'],
+          'posts/y': [me, 'a', 'blockedOne'],
+          'posts/z': [me, 'a', 'late'],
+        },
+      );
+      former = {'ex'};
+      blocked = {'blockedOne'};
+      expect(await widener().widen({'new'}), isTrue);
+      expect(store.comments['posts/x/comments/c1']!.$2, [me, 'a']);
+      expect(store.comments['posts/y/comments/c2']!.$2, [me, 'a']);
+      expect(store.comments['posts/z/comments/c3']!.$2, [me, 'a', 'late']);
+    });
+  });
 }
+
+FirebaseException _denied() =>
+    FirebaseException(plugin: 'cloud_firestore', code: 'permission-denied');
+FirebaseException _dropped() =>
+    FirebaseException(plugin: 'cloud_firestore', code: 'unavailable');
 
 class _Audiences implements WidenableAudiences {
   _Audiences({
@@ -96,6 +215,21 @@ class _Audiences implements WidenableAudiences {
 
   /// Posts that are not mine, by path.
   final Map<String, List<String>> others;
+
+  /// Posts that answer permission-denied, that do not exist, and whose read
+  /// the network drops.
+  final Set<String> unreadable = {};
+  final Set<String> gone = {};
+  final Set<String> droppedReads = {};
+
+  /// Documents the rules refuse a write to — and with them, as the rules
+  /// do, the whole batch they are in.
+  final Set<String> refusedComments = {};
+  final Set<String> refusedPosts = {};
+
+  /// Comment batches (by order of arrival, from 0) the network drops.
+  final Set<int> droppedCommentBatches = {};
+  final List<int> commentBatchSizes = [];
 
   int postBatches = 0;
   int commentBatches = 0;
@@ -119,11 +253,16 @@ class _Audiences implements WidenableAudiences {
   ];
 
   @override
-  Future<List<String>> audienceOf(String postPath) async =>
-      [...?(posts[postPath] ?? others[postPath])];
+  Future<List<String>?> audienceOf(String postPath) async {
+    if (unreadable.contains(postPath)) throw _denied();
+    if (droppedReads.contains(postPath)) throw _dropped();
+    if (gone.contains(postPath)) return null;
+    return [...?(posts[postPath] ?? others[postPath])];
+  }
 
   @override
   Future<void> addToPosts(List<(String, List<String>)> updates) async {
+    if (updates.any((u) => refusedPosts.contains(u.$1))) throw _denied();
     postBatches++;
     if (updates.length > largestBatch) largestBatch = updates.length;
     for (final (path, add) in updates) {
@@ -137,6 +276,10 @@ class _Audiences implements WidenableAudiences {
 
   @override
   Future<void> setComments(List<(String, List<String>)> updates) async {
+    if (updates.any((u) => refusedComments.contains(u.$1))) throw _denied();
+    final nth = commentBatchSizes.length;
+    commentBatchSizes.add(updates.length);
+    if (droppedCommentBatches.contains(nth)) throw _dropped();
     commentBatches++;
     for (final (path, audience) in updates) {
       comments[path] = (comments[path]!.$1, [...audience]);

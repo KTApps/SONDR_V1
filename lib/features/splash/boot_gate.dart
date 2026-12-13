@@ -56,6 +56,7 @@ class _BootGateState extends ConsumerState<BootGate> {
   /// Onboarding or "What's new" was shown and Continue taken.
   bool _firstRunDone = false;
   Timer? _failsafe;
+  ProviderSubscription<Set<String>?>? _friendsSub;
 
   static const Duration _maxWait = Duration(seconds: 6);
   static const Duration _fade = Duration(milliseconds: 320);
@@ -81,8 +82,19 @@ class _BootGateState extends ConsumerState<BootGate> {
       // never wait on either.
       unawaited(ref.read(publishPublicProfileProvider)());
       unawaited(ref.read(friendMirrorReconcileProvider)());
-      // Then let every friend into what was posted before they were one.
-      unawaited(ref.read(audienceReconcileProvider)());
+      // Then bring what was posted into line with who the friends are
+      // now — a new one let in, one who left taken out. Only when the list
+      // differs from the one the last run finished against: on launch for
+      // a change made while the app was closed, and as it changes. It used
+      // to re-read every post and comment on every launch.
+      _friendsSub = ref.listenManual<Set<String>?>(
+        currentFriendUidsProvider,
+        (_, seen) {
+          if (seen == null) return;
+          unawaited(ref.read(audienceReconcileProvider)(seen));
+        },
+        fireImmediately: true,
+      );
       // A share the app was closed in the middle of carries on from where
       // it stopped.
       unawaited(ref.read(shareJobRunnerProvider)?.resume() ?? Future<void>.value());
@@ -92,6 +104,7 @@ class _BootGateState extends ConsumerState<BootGate> {
   @override
   void dispose() {
     _failsafe?.cancel();
+    _friendsSub?.close();
     super.dispose();
   }
 

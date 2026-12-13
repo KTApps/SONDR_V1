@@ -1,9 +1,15 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sondr/features/feed/posts_repository.dart';
+import 'package:sondr/features/friends/audience_widen.dart';
 import 'package:sondr/features/friends/content_prune.dart';
 import 'package:sondr/features/friends/friends_repository.dart';
 import 'package:sondr/features/friends/models/friendship.dart';
+import 'package:sondr/features/notifications/notifications_repository.dart';
+import 'package:sondr/features/profile/friend_mirror.dart';
 
 /// Two writes the rules refused whole, from the audit of build 117.
 ///
@@ -118,6 +124,549 @@ void main() {
       expect((await db.doc('blocks/${me}__$them').get()).exists, isTrue);
     });
   });
+
+  /// Audit of build 117, #22 and #24.
+  ///
+  /// #24: the launch check re-read every post and comment of mine on every
+  /// launch. #22: only the one who unfriended pruned; the one who WAS
+  /// unfriended never took the other out, so the unfriender kept reading
+  /// their old posts. Both are the same fix: remember the friend list the
+  /// last finished run saw, and act only on who arrived and who left.
+  group('audiences follow the friend list, only when it changes', () {
+    late _Content content;
+    late _MemoryFriendSets sets;
+    late Set<String> server;
+    late int serverReads;
+    late bool offline;
+
+    AudienceReconciler build([String uid = me]) => AudienceReconciler(
+          uid: uid,
+          store: sets,
+          confirmed: () async {
+            serverReads++;
+            if (offline) throw StateError('offline');
+            return {...server};
+          },
+          widener: AudienceWidener(
+            uid: uid,
+            audiences: content,
+            blocked: () async => const {},
+            former: () => sets.former(uid),
+          ),
+          pruner: ContentPruner(
+            uid: uid,
+            audiences: content,
+            pending: _MemoryPending(),
+          ),
+        );
+
+    setUp(() {
+      content = _Content(
+        posts: {
+          'posts/p1': [me, 'a', 'b'],
+          'posts/p2': [me, 'a'],
+        },
+        comments: {
+          // Mine, under a's post.
+          'posts/x/comments/c': ('posts/x', [me, 'a', 'b']),
+        },
+        others: {'posts/x': [me, 'a', 'b']},
+      );
+      sets = _MemoryFriendSets();
+      server = {'a', 'b'};
+      serverReads = 0;
+      offline = false;
+    });
+
+    test('nothing changed: not one read, not one write', () async {
+      sets.friendsOf[me] = {'a', 'b'};
+      await build().reconcile({'a', 'b'});
+      expect(serverReads, 0);
+      expect(content.reads, 0);
+      expect(content.writes, 0);
+    });
+
+    test('the first launch with nothing stored runs once, then never again',
+        () async {
+      // 'gone' unfriended me before this build: still in an old post.
+      content.posts['posts/p1']!.add('gone');
+      final r = build();
+      await r.reconcile({'a', 'b'});
+      expect(content.posts['posts/p1'], [me, 'a', 'b'],
+          reason: 'not a friend now: taken out');
+      expect(content.posts['posts/p2'], [me, 'a', 'b'],
+          reason: 'a friend the post predates: let in');
+      expect(sets.friendsOf[me], {'a', 'b'});
+
+      final reads = content.reads;
+      final writes = content.writes;
+      await r.reconcile({'a', 'b'});
+      expect(content.reads, reads);
+      expect(content.writes, writes);
+    });
+
+    test('a friend gained: let in, and nothing else is touched', () async {
+      sets.friendsOf[me] = {'a'};
+      await build().reconcile({'a', 'b'});
+      expect(content.posts['posts/p2'], [me, 'a', 'b']);
+      expect(content.removals, isEmpty);
+      expect(sets.friendsOf[me], {'a', 'b'});
+    });
+
+    test('a friend lost while the app was closed: out of my posts AND comments',
+        () async {
+      // b unfriended me (or blocked me — the same thing from here). My
+      // phone did nothing; all it has is the list it saved last time.
+      sets.friendsOf[me] = {'a', 'b'};
+      server = {'a'};
+      await build().reconcile({'a'});
+      expect(content.posts['posts/p1'], [me, 'a']);
+      expect(content.comments['posts/x/comments/c']!.$2, [me, 'a']);
+      expect(sets.friendsOf[me], {'a'});
+      expect(sets.formerOf[me], {'b'});
+    });
+
+    test('and the comment does not follow its post back to them', () async {
+      sets.friendsOf[me] = {'a', 'b'};
+      server = {'a'};
+      final r = build();
+      await r.reconcile({'a'});
+      // Later a new friend arrives; a's post still reaches b.
+      server = {'a', 'n'};
+      await r.reconcile({'a', 'n'});
+      expect(content.comments['posts/x/comments/c']!.$2, [me, 'a']);
+      expect(content.posts['posts/p1'], [me, 'a', 'n']);
+    });
+
+    test('friends again: they are no longer somebody who left', () async {
+      sets.friendsOf[me] = {'a'};
+      sets.formerOf[me] = {'b'};
+      await build().reconcile({'a', 'b'});
+      expect(sets.formerOf[me], isEmpty);
+      expect(content.posts['posts/p2'], [me, 'a', 'b']);
+    });
+
+    test('a prune that failed is not saved, and is tried again next launch',
+        () async {
+      sets.friendsOf[me] = {'a', 'b'};
+      server = {'a'};
+      content.failRemovals = true;
+      await build().reconcile({'a'});
+      expect(sets.friendsOf[me], {'a', 'b'}, reason: 'still a difference');
+      expect(content.posts['posts/p1'], [me, 'a', 'b']);
+
+      content.failRemovals = false;
+      await build().reconcile({'a'});
+      expect(content.posts['posts/p1'], [me, 'a']);
+      expect(sets.friendsOf[me], {'a'});
+    });
+
+    test('a widen that failed is not saved either, but the loss beside it is',
+        () async {
+      sets.friendsOf[me] = {'a', 'b'};
+      server = {'a', 'n'};
+      content.failAdds = true;
+      await build().reconcile({'a', 'n'});
+      expect(content.posts['posts/p1'], [me, 'a'], reason: 'b is out');
+      expect(sets.friendsOf[me], {'a'}, reason: 'n is still to come');
+
+      content.failAdds = false;
+      await build().reconcile({'a', 'n'});
+      expect(content.posts['posts/p1'], [me, 'a', 'n']);
+      expect(sets.friendsOf[me], {'a', 'n'});
+    });
+
+    test('offline shows an empty list: nobody is taken out of anything',
+        () async {
+      sets.friendsOf[me] = {'a', 'b'};
+      offline = true;
+      await build().reconcile(const {});
+      expect(content.writes, 0);
+      expect(sets.friendsOf[me], {'a', 'b'});
+    });
+
+    test('a stale list on screen is checked with the server before acting',
+        () async {
+      sets.friendsOf[me] = {'a', 'b'};
+      await build().reconcile({'a'});
+      expect(serverReads, 1);
+      expect(content.reads, 0);
+      expect(content.writes, 0);
+    });
+
+    test('stored per account: one account never acts on another\'s list',
+        () async {
+      sets.friendsOf['somebody_else'] = {'a', 'b'};
+      await build().reconcile({'a', 'b'});
+      expect(serverReads, 1, reason: 'nothing stored for me: a first run');
+      expect(sets.friendsOf[me], {'a', 'b'});
+      expect(sets.friendsOf['somebody_else'], {'a', 'b'});
+      expect(PrefsFriendSetStore.friendsKey('u1'),
+          isNot(PrefsFriendSetStore.friendsKey('u2')));
+    });
+  });
+
+  group('the one who was unfriended prunes too — against Firestore', () {
+    const them = 'them';
+    const friend = 'friend';
+    late FakeFirebaseFirestore db;
+    late _MemoryFriendSets sets;
+    late FriendsRepository repo;
+
+    setUp(() async {
+      db = FakeFirebaseFirestore();
+      sets = _MemoryFriendSets();
+      repo = FriendsRepository(
+        db: db,
+        uid: me,
+        friendSets: sets,
+        pruner: ContentPruner(
+          uid: me,
+          audiences: FirestoreAudiences(db: db, uid: me),
+          pending: _MemoryPending(),
+        ),
+      );
+      // "them" has ALREADY unfriended me: the friendship is gone.
+      await db.doc('friendships/${Friendship.pairId(me, friend)}').set({
+        'users': [me, friend]..sort(),
+        'status': 'accepted',
+        'requestedBy': me,
+      });
+      await db.doc('posts/mine').set({
+        'authorUid': me,
+        'audience': [me, them, friend],
+        'createdAt': Timestamp.fromMillisecondsSinceEpoch(1000),
+      });
+      await db.doc('posts/friends').set({
+        'authorUid': friend,
+        'audience': [friend, me, them],
+        'createdAt': Timestamp.fromMillisecondsSinceEpoch(2000),
+      });
+      await db.doc('posts/friends/comments/c').set({
+        'authorUid': me,
+        'audience': [friend, me, them],
+        'text': 'hi',
+      });
+    });
+    tearDown(() => repo.dispose());
+
+    test('my next launch takes them out of my post and my comment', () async {
+      sets.friendsOf[me] = {them, friend};
+      await repo.reconciler.reconcile({friend});
+
+      expect((await db.doc('posts/mine').get()).data()?['audience'], [me, friend]);
+      expect(
+        (await db.doc('posts/friends/comments/c').get()).data()?['audience'],
+        [friend, me],
+      );
+      // Somebody else's post is theirs to prune, not mine.
+      expect(
+        (await db.doc('posts/friends').get()).data()?['audience'],
+        [friend, me, them],
+      );
+      expect(sets.friendsOf[me], {friend});
+    });
+
+    test('a pending request is not a friend', () async {
+      await db.doc('friendships/${Friendship.pairId(me, 'asker')}').set({
+        'users': [me, 'asker']..sort(),
+        'status': 'pending',
+        'requestedBy': 'asker',
+      });
+      expect(await repo.confirmedFriendUids(), {friend});
+    });
+  });
+
+  group('the friend list repairs itself 19 pairs at a time', () {
+    late FakeFirebaseFirestore db;
+    List<Friendship> accepted(int n) => [
+          for (var i = 0; i < n; i++)
+            Friendship(
+              id: Friendship.pairId(me, 'f$i'),
+              users: [me, 'f$i']..sort(),
+              requestedBy: me,
+              status: FriendshipStatus.accepted,
+              profiles: const {},
+            ),
+        ];
+
+    setUp(() => db = FakeFirebaseFirestore());
+
+    test('45 missing pairs go in three writes, each under the rules\' limit',
+        () async {
+      var commits = 0;
+      await reconcileFriendMirror(db, me, accepted(45), commit: (b) {
+        commits++;
+        return b.commit();
+      });
+      expect(kMirrorPairsPerBatch, lessThan(20));
+      expect(commits, 3);
+      expect((await db.collection('publicProfiles/$me/friends').get()).size, 45);
+      expect((await db.doc('publicProfiles/f44/friends/$me').get()).exists, isTrue);
+    });
+
+    test('one write failing does not stop the others, and a rerun finishes',
+        () async {
+      var commits = 0;
+      await expectLater(
+        reconcileFriendMirror(db, me, accepted(45), commit: (b) {
+          if (commits++ == 0) throw StateError('refused');
+          return b.commit();
+        }),
+        throwsA(isA<StateError>()),
+      );
+      expect(commits, 3);
+      expect((await db.collection('publicProfiles/$me/friends').get()).size, 26);
+
+      // Idempotent: the rerun writes only what is still missing.
+      commits = 0;
+      await reconcileFriendMirror(db, me, accepted(45), commit: (b) {
+        commits++;
+        return b.commit();
+      });
+      expect(commits, 1);
+      expect((await db.collection('publicProfiles/$me/friends').get()).size, 45);
+    });
+  });
+
+  group('two people who ask each other', () {
+    const them = 'them';
+    late FakeFirebaseFirestore db;
+    final pair = Friendship.pairId(me, them);
+
+    Friendship f({required String by, bool accepted = false}) => Friendship(
+          id: pair,
+          users: [me, them]..sort(),
+          requestedBy: by,
+          status:
+              accepted ? FriendshipStatus.accepted : FriendshipStatus.pending,
+          profiles: const {},
+        );
+
+    setUp(() async {
+      db = FakeFirebaseFirestore();
+      await db.doc('users/$me/meta/profile').set({'username': 'me'});
+    });
+
+    test('what is said about the pair that was already there', () {
+      expect(
+        requestOutcome(myUid: me, handle: 'cass', existing: f(by: me)),
+        isNull,
+        reason: 'my own request, standing: that is "sent"',
+      );
+      expect(
+        requestOutcome(myUid: me, handle: '', existing: f(by: them, accepted: true))
+            ?.message,
+        "You're already friends.",
+      );
+      expect(
+        requestOutcome(myUid: me, handle: 'cass', existing: f(by: me, accepted: true))
+            ?.message,
+        "You're already friends with @cass.",
+      );
+      expect(
+        requestOutcome(myUid: me, handle: 'cass', existing: f(by: them))?.message,
+        'There’s already a pending request with @cass.',
+      );
+    });
+
+    test('asking somebody I have already asked is not an error', () async {
+      await db.doc('friendships/$pair').set({
+        'users': [me, them]..sort(),
+        'status': 'pending',
+        'requestedBy': me,
+      });
+      final repo = FriendsRepository(db: db, uid: me, pruner: _NoPrune());
+      addTearDown(repo.dispose);
+      await repo.sendRequestTo(them, handle: 'them');
+      expect((await db.collection('notifications/$them/items').get()).docs, isEmpty,
+          reason: 'nothing is written twice');
+    });
+
+    /// The race itself: nothing there when I looked, and by the time my
+    /// write arrives the rules refuse it because [landed] is.
+    Future<Object?> raceWith(Map<String, dynamic>? landed) async {
+      final repo = FriendsRepository(
+        db: db,
+        uid: me,
+        pruner: _NoPrune(),
+        notifier: _RefusedAfter(() async {
+          if (landed != null) await db.doc('friendships/$pair').set(landed);
+        }),
+      );
+      addTearDown(repo.dispose);
+      try {
+        await repo.sendRequestTo(them, handle: 'them');
+        return null;
+      } catch (e) {
+        return e;
+      }
+    }
+
+    test('they accepted in that moment: "You\'re already friends"', () async {
+      final e = await raceWith({
+        'users': [me, them]..sort(),
+        'status': 'accepted',
+        'requestedBy': me,
+      });
+      expect((e as FriendException).message, "You're already friends with @them.");
+    });
+
+    test('mine landed after all (a retry): sent, and no error', () async {
+      expect(
+        await raceWith({
+          'users': [me, them]..sort(),
+          'status': 'pending',
+          'requestedBy': me,
+        }),
+        isNull,
+      );
+    });
+
+    test('theirs landed first: told there is a request, not "No one found"',
+        () async {
+      final e = await raceWith({
+        'users': [me, them]..sort(),
+        'status': 'pending',
+        'requestedBy': them,
+      });
+      expect((e as FriendException).message,
+          'There’s already a pending request with @them.');
+    });
+
+    test('refused with nothing there is a block, in the same words as ever',
+        () async {
+      final e = await raceWith(null);
+      expect((e as FriendException).message, 'No one found with the handle @them.');
+    });
+  });
+}
+
+/// A notice writer whose batch the rules then refuse: [before] runs first,
+/// standing in for whatever landed between the look and the write.
+class _RefusedAfter implements NotificationsWriter {
+  _RefusedAfter(this.before);
+  final Future<void> Function() before;
+
+  @override
+  void add(
+    WriteBatch batch, {
+    required String recipientUid,
+    required NotificationType type,
+    required String actorHandle,
+    String? postId,
+    String? commentId,
+    String? taskName,
+    int? hours,
+    String? id,
+  }) {
+    unawaited(before());
+    throw FirebaseException(plugin: 'cloud_firestore', code: 'permission-denied');
+  }
+}
+
+class _MemoryFriendSets implements FriendSetStore {
+  final Map<String, Set<String>> friendsOf = {};
+  final Map<String, Set<String>> formerOf = {};
+
+  @override
+  Future<Set<String>?> friends(String uid) async =>
+      friendsOf[uid] == null ? null : {...friendsOf[uid]!};
+  @override
+  Future<void> saveFriends(String uid, Set<String> friends) async =>
+      friendsOf[uid] = {...friends};
+  @override
+  Future<Set<String>> former(String uid) async => {...?formerOf[uid]};
+  @override
+  Future<void> saveFormer(String uid, Set<String> former) async =>
+      formerOf[uid] = {...former};
+}
+
+class _MemoryPending implements PendingPrunes {
+  final List<String> uids = [];
+  @override
+  Future<List<String>> read() async => [...uids];
+  @override
+  Future<void> add(String uid) async {
+    if (!uids.contains(uid)) uids.add(uid);
+  }
+
+  @override
+  Future<void> remove(String uid) async => uids.remove(uid);
+}
+
+/// Everything of mine with an audience, in memory, counting what it costs.
+class _Content implements WidenableAudiences, PrunableAudiences {
+  _Content({required this.posts, required this.comments, required this.others});
+
+  final Map<String, List<String>> posts;
+  final Map<String, (String postPath, List<String> audience)> comments;
+  final Map<String, List<String>> others;
+
+  int reads = 0;
+  int writes = 0;
+  bool failRemovals = false;
+  bool failAdds = false;
+  final List<String> removals = [];
+
+  @override
+  Future<List<OwnPost>> myPosts() async {
+    reads++;
+    return [
+      for (final e in posts.entries) OwnPost(path: e.key, audience: [...e.value]),
+    ];
+  }
+
+  @override
+  Future<List<OwnComment>> myComments() async {
+    reads++;
+    return [
+      for (final e in comments.entries)
+        OwnComment(path: e.key, postPath: e.value.$1, audience: [...e.value.$2]),
+    ];
+  }
+
+  @override
+  Future<List<String>?> audienceOf(String postPath) async {
+    reads++;
+    return posts[postPath] ?? others[postPath];
+  }
+
+  @override
+  Future<void> addToPosts(List<(String, List<String>)> updates) async {
+    if (failAdds) throw StateError('dropped');
+    writes++;
+    for (final (path, add) in updates) {
+      for (final u in add) {
+        if (!posts[path]!.contains(u)) posts[path]!.add(u);
+      }
+    }
+  }
+
+  @override
+  Future<void> setComments(List<(String, List<String>)> updates) async {
+    writes++;
+    for (final (path, audience) in updates) {
+      comments[path] = (comments[path]!.$1, [...audience]);
+    }
+  }
+
+  @override
+  Future<List<String>> mine() async {
+    reads++;
+    return [...posts.keys, ...comments.keys];
+  }
+
+  @override
+  Future<void> removeFrom(List<String> paths, String targetUid) async {
+    if (failRemovals) throw StateError('dropped');
+    writes++;
+    removals.add(targetUid);
+    for (final path in paths) {
+      posts[path]?.remove(targetUid);
+      comments[path]?.$2.remove(targetUid);
+    }
+  }
 }
 
 class _NoPrune implements ContentPruner {

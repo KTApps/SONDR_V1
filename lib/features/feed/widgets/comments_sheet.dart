@@ -17,10 +17,12 @@ import '../../../shared/sondr_notice.dart';
 import '../../../shared/sondr_swipe_row.dart';
 import '../../../core/utils/relative_time.dart';
 import '../../profile/other_profile_screen.dart';
+import '../../profile/public_profile.dart';
 import '../../reports/report.dart';
 import '../../reports/report_flow.dart';
 import '../comment_threads.dart';
 import '../models/comment.dart';
+import '../models/post.dart';
 import '../posts_repository.dart';
 
 /// Opens the comments for [postId] as a draggable bottom sheet.
@@ -234,6 +236,10 @@ class _CommentsSheetState extends ConsumerState<CommentsSheet> {
       await repo.addComment(widget.postId, text, parentId: parent);
       from.clear();
       if (mounted && parent != null) setState(() => _replyTo = null);
+    } on CommentGone {
+      // Nothing was sent, and nothing can be: say so, where every other
+      // word about a comment is said.
+      if (mounted) setState(() => _error = kCommentGone);
     } on FirebaseException catch (e) {
       debugPrint('SONDR comment error: ${e.code} :: ${e.message}');
       if (mounted) setState(() => _error = 'Couldn’t post comment.');
@@ -485,8 +491,14 @@ class _CommentTile extends ConsumerWidget {
     final tokens = GreyscaleTokens.of(context);
     final scale = figmaScale(context);
     final theme = Theme.of(context);
-    final initial = comment.author.label.isNotEmpty
-        ? comment.author.label[0].toUpperCase()
+    // The name they gave, and failing that the handle they hold NOW — not
+    // the one they held when they wrote this.
+    final author = PostAuthor(
+      username: liveHandle(ref, comment.authorUid, comment.author.username),
+      displayName: comment.author.displayName,
+    );
+    final initial = author.label.isNotEmpty
+        ? author.label[0].toUpperCase()
         : '?';
 
     return Padding(
@@ -508,8 +520,8 @@ class _CommentTile extends ConsumerWidget {
               context,
               ref,
               comment.authorUid,
-              handle: comment.author.username,
-              displayName: comment.author.displayName,
+              handle: author.username,
+              displayName: author.displayName,
             ),
             child: CircleAvatar(
             radius: kAvatarComment / 2 * scale,
@@ -540,11 +552,11 @@ class _CommentTile extends ConsumerWidget {
                         context,
                         ref,
                         comment.authorUid,
-                        handle: comment.author.username,
-                        displayName: comment.author.displayName,
+                        handle: author.username,
+                        displayName: author.displayName,
                       ),
                       child: Text(
-                        comment.author.label,
+                        author.label,
                         style: theme.textTheme.bodyMedium?.copyWith(
                           fontSize: 15 * scale,
                           fontWeight: FontWeight.w700,

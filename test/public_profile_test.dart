@@ -46,14 +46,14 @@ Friendship _friendship(
 /// Firestore does: a cache read for a document the device does not hold
 /// THROWS, it does not come back empty.
 class _FakeTarget implements ProfilePublishTarget {
-  _FakeTarget({this.stored, this.readThrows = false});
+  _FakeTarget({this.stored, this.readThrows = false, this.uid = 'me'});
 
   PublicProfile? stored;
   final bool readThrows;
   final published = <PublicProfile>[];
 
   @override
-  String get uid => 'me';
+  final String uid;
 
   @override
   Future<PublicProfile?> publishedCopy() async {
@@ -266,6 +266,39 @@ void main() {
       await go();
       expect(target.published, hasLength(1));
       expect(target.published.single.hours, 42);
+    });
+
+    test('a new account that takes a just-deleted account\'s handle is published', () async {
+      // From the audit of build 117. What this process last published was
+      // remembered without saying WHOSE it was. Delete an account, sign up
+      // again in the same run and claim the handle it let go, and the new
+      // account's copy says word for word what the old one's did — so it
+      // was taken for already published, and the new account had no
+      // public profile until the app was relaunched.
+      final old = _FakeTarget(uid: 'uid-a');
+      await publishTo(
+        old,
+        profile: const Profile(uid: 'uid-a', username: 'ada', displayName: 'Ada'),
+        tasks: const [],
+      );
+      expect(old.published, hasLength(1));
+
+      final fresh = _FakeTarget(uid: 'uid-b');
+      await publishTo(
+        fresh,
+        profile: const Profile(uid: 'uid-b', username: 'ada', displayName: 'Ada'),
+        tasks: const [],
+      );
+      expect(fresh.published, hasLength(1), reason: 'publicProfiles/uid-b was never written');
+      expect(fresh.published.single.uid, 'uid-b');
+
+      // And the saving it was for still holds, per account.
+      await publishTo(
+        fresh,
+        profile: const Profile(uid: 'uid-b', username: 'ada', displayName: 'Ada'),
+        tasks: const [],
+      );
+      expect(fresh.published, hasLength(1));
     });
 
     test('a guest with no handle publishes nothing at all', () async {

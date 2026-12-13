@@ -97,6 +97,18 @@ class TimerController extends Notifier<TimerState> {
   /// written again.
   String? _written;
 
+  /// While [discard] is taking the session away, and how many times it has
+  /// begun to.
+  ///
+  /// The stored session outlives the in-memory one for a moment — the card
+  /// comes down first, and that is a platform call. A [sync] in that
+  /// moment (the app coming forward as a Lock Screen Stop lands) read the
+  /// session that was about to be cleared and took it back: Home showed a
+  /// session running that was stored nowhere. The count is for the read
+  /// that went out before the discard began and came back after it ended.
+  bool _discarding = false;
+  int _discards = 0;
+
   /// The write that is on its way, if one is.
   ///
   /// `sync()` waits for it before reading. Setting the state notifies
@@ -227,11 +239,15 @@ class TimerController extends Notifier<TimerState> {
   /// not delete it.
   Future<void> sync() async {
     await _writing;
+    final discards = _discards;
     final found = await _store.read();
     // Every way back into the app comes through here: a long session's
     // presence record is written again before friends stop counting it.
     ref.read(presenceTouchProvider.notifier).touch();
     if (found == null) return;
+    // A session being thrown away, or thrown away since the read went
+    // out, is not one to take back.
+    if (_discarding || discards != _discards) return;
     final current = _clock;
     if (current != null && found.encode() == current.encode()) return;
     _clock = found;
@@ -323,6 +339,7 @@ class TimerController extends Notifier<TimerState> {
             startedAt: clock.startedAt.subtract(by),
             pausedTotal: clock.pausedTotal,
             pausedAt: clock.pausedAt,
+            pauses: clock.pauses,
             taskId: clock.taskId,
             taskName: clock.taskName,
             taskSecondsBefore: clock.taskSecondsBefore,
@@ -399,7 +416,13 @@ class TimerController extends Notifier<TimerState> {
   /// on at lunch. Everything downstream, the milestone check included, uses
   /// the LOGGED amount, so a crossing the forgotten hours would have caused
   /// does not happen and one the real work caused still does.
+  ///
+  /// A Stop while one is already under way is ignored, and answers with
+  /// [StopOutcome.nothing]: the second tap of a double tap used to get an
+  /// outcome of its own — the same logged time, the same milestone — and
+  /// with it a second camera or a second celebration.
   Future<StopOutcome> stop({DateTime? endedAt}) async {
+    if (_stopping) return const StopOutcome.nothing();
     _stopping = true;
     state = state.copyWith(stopping: true);
     try {
@@ -464,7 +487,7 @@ class TimerController extends Notifier<TimerState> {
         ? await ref.read(tasksProvider.notifier).find(taskId)
         : ref.read(selectedTaskProvider);
 
-    var milestoneHours = 0;
+    var milestones = const <int>[];
     var wasFirst = false;
     var totalHours = 0;
     var totalSeconds = 0;
@@ -475,7 +498,10 @@ class TimerController extends Notifier<TimerState> {
           .logSeconds(
             task.id,
             seconds,
-            _now(),
+            // The day the work ended on. A session corrected the next
+            // morning to "I stopped at 11 last night" belongs to
+            // yesterday, not to the day somebody noticed.
+            endedAt ?? _now(),
             // Keyed, so a credit that was queued offline and retried
             // after the app re-read the list is written again rather
             // than added again.
@@ -495,7 +521,11 @@ class TimerController extends Notifier<TimerState> {
       // they were given; nothing reads the field back to correct it.
       totalHours = totalSeconds ~/ 3600;
       if (after > before) {
-        milestoneHours = after * Task.milestoneStepHours;
+        // Every boundary crossed, not just the last: one long session can
+        // pass two, and each is a milestone somebody reached.
+        milestones = [
+          for (var m = before + 1; m <= after; m++) m * Task.milestoneStepHours,
+        ];
         wasFirst = before == 0;
       }
     }
@@ -504,7 +534,7 @@ class TimerController extends Notifier<TimerState> {
       loggedSeconds: seconds,
       taskId: task?.id,
       taskName: task?.name,
-      milestoneHours: milestoneHours == 0 ? null : milestoneHours,
+      milestones: milestones,
       isFirstMilestone: wasFirst,
       totalHours: totalHours,
       totalSeconds: totalSeconds,
@@ -518,12 +548,18 @@ class TimerController extends Notifier<TimerState> {
   /// Every way out of a session reaches here: Stop, Stop now, Set end
   /// time, a session too short to photograph, and signing out.
   Future<void> discard() async {
-    _ticker?.cancel();
-    _clock = null;
-    _written = null;
-    await _card.clear();
-    await _store.clear();
-    state = const TimerState();
+    _discards++;
+    _discarding = true;
+    try {
+      _ticker?.cancel();
+      _clock = null;
+      _written = null;
+      await _card.clear();
+      await _store.clear();
+      state = const TimerState();
+    } finally {
+      _discarding = false;
+    }
   }
 }
 
@@ -534,11 +570,22 @@ class StopOutcome {
     required this.loggedSeconds,
     required this.taskId,
     required this.taskName,
-    required this.milestoneHours,
+    required this.milestones,
     required this.isFirstMilestone,
     required this.totalHours,
     required this.totalSeconds,
   });
+
+  /// What a Stop that was ignored reports: nothing logged, nobody
+  /// credited, nothing to show.
+  const StopOutcome.nothing()
+    : loggedSeconds = 0,
+      taskId = null,
+      taskName = null,
+      milestones = const [],
+      isFirstMilestone = false,
+      totalHours = 0,
+      totalSeconds = 0;
 
   final int loggedSeconds;
 
@@ -549,10 +596,15 @@ class StopOutcome {
 
   final String? taskName;
 
-  /// The milestone hours just crossed (20, 40, …), or null if none.
-  final int? milestoneHours;
+  /// Every milestone this session crossed, in hours, lowest first — almost
+  /// always one, two when a single session spans two boundaries. Empty if
+  /// none.
+  final List<int> milestones;
 
-  /// True when [milestoneHours] is the task's very first milestone (20h).
+  /// The highest milestone just crossed (20, 40, …), or null if none.
+  int? get milestoneHours => milestones.isEmpty ? null : milestones.last;
+
+  /// True when the first of [milestones] is the task's very first (20h).
   final bool isFirstMilestone;
 
   /// The task's lifetime hours after this session was committed — carried so a
@@ -564,7 +616,7 @@ class StopOutcome {
   /// no task was credited.
   final int totalSeconds;
 
-  bool get reachedMilestone => milestoneHours != null;
+  bool get reachedMilestone => milestones.isNotEmpty;
 }
 
 final timerControllerProvider =

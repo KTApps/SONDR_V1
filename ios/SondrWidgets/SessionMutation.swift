@@ -64,6 +64,11 @@ enum SessionMutation {
   ///
   /// Nil when the session is already running. A clock moved backwards
   /// cannot subtract time: a negative pause counts as none.
+  ///
+  /// The pause is also written down as a span, `[fromMs, toMs]` on the end
+  /// of `pauses`, exactly as `SessionClock.resume` does: "Set end time"
+  /// has to know WHEN the paused time was, not only how much of it there
+  /// is, to leave out a pause taken after the chosen end.
   static func resume(_ session: [String: Any], at now: Date) -> [String: Any]? {
     guard session["startedAt"] is NSNumber else { return nil }
     guard let pausedAt = session["pausedAt"] as? NSNumber else { return nil }
@@ -71,6 +76,10 @@ enum SessionMutation {
     let before = (session["pausedMs"] as? NSNumber)?.int64Value ?? 0
     var next = session
     next["pausedMs"] = before + waited
+    if waited > 0 {
+      let spans = (session["pauses"] as? [Any]) ?? []
+      next["pauses"] = spans + [[pausedAt.int64Value, pausedAt.int64Value + waited]]
+    }
     next.removeValue(forKey: "pausedAt")
     return next
   }

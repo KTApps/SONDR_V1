@@ -210,10 +210,10 @@ Future<SignOutResult> runSignOut(
     final outcome = await timer
         .commitKeepingSession()
         .timeout(kSignOutSaveTimeout);
-    if (outcome.reachedMilestone && outcome.taskId != null) {
-      unawaited(
-        autoComposeCollage(ref, outcome.taskId!, outcome.milestoneHours!),
-      );
+    if (outcome.taskId != null) {
+      for (final hours in outcome.milestones) {
+        unawaited(autoComposeCollage(ref, outcome.taskId!, hours));
+      }
     }
     // Only now: the time is safe, so the session can go. discard()
     // takes the card down itself, which is why the card is not cleared

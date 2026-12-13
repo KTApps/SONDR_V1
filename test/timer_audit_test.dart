@@ -1,7 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sondr/core/theme/app_theme.dart';
+import 'package:sondr/core/utils/date.dart';
+import 'package:sondr/features/milestone/milestone_celebration.dart';
+import 'package:sondr/features/photos/sondr_camera.dart';
 import 'package:sondr/features/tasks/models/task.dart';
 import 'package:sondr/features/tasks/tasks_providers.dart';
 import 'package:sondr/features/tasks/tasks_repository.dart';
@@ -9,26 +14,57 @@ import 'package:sondr/features/timer/live_activity.dart';
 import 'package:sondr/features/timer/session_clock.dart';
 import 'package:sondr/features/timer/session_store.dart';
 import 'package:sondr/features/timer/timer_controller.dart';
+import 'package:sondr/features/timer/timer_screen.dart';
 
 /// The four ways a session's time was lost or stranded, found in the timer
 /// audit: two phones on one account, Stop offline, a session credited and
 /// then restored, and a Lock Screen Stop that beat the task list.
+///
+/// And the five from the round after: "Set end time" crediting the wrong
+/// day and taking off pauses that came after the chosen end, Stop tapped
+/// twice, a milestone crossed in under a minute or two at once, and a Lock
+/// Screen Stop that left a session on Home with nothing stored behind it.
 class _Card implements LiveActivity {
   int clears = 0;
+
+  /// Taking the card down is a platform call, and takes a moment. Set, it
+  /// takes until the gate is completed.
+  Completer<void>? gate;
+
+  /// Taps on the Lock Screen card, as the app hears them.
+  final StreamController<String> taps = StreamController<String>.broadcast();
   @override
-  Stream<String> get links => const Stream<String>.empty();
+  Stream<String> get links => taps.stream;
   @override
   Future<void> show(SessionClock clock) async {}
   @override
-  Future<void> clear() async => clears++;
+  Future<void> clear() async {
+    clears++;
+    if (gate != null) await gate!.future;
+  }
+
   @override
   Future<void> ready() async {}
 }
 
 class _Store implements SessionStore {
   SessionClock? saved;
+
+  /// Set, the NEXT read answers with what was stored when it was asked,
+  /// and not until the gate is completed — a read still on its way back
+  /// across the platform channel.
+  Completer<void>? holdNextRead;
   @override
-  Future<SessionClock?> read() async => saved;
+  Future<SessionClock?> read() async {
+    final found = saved;
+    final gate = holdNextRead;
+    if (gate != null) {
+      holdNextRead = null;
+      await gate.future;
+    }
+    return found;
+  }
+
   @override
   Future<void> write(SessionClock clock) async => saved = clock;
   @override
@@ -42,6 +78,15 @@ class _Store implements SessionStore {
 /// [ackGate], when set, is the acknowledgement that never comes offline:
 /// the write is applied (the local cache takes it at once) and its future
 /// stays open.
+/// Every route pushed over Home, in order.
+class _Pushes extends NavigatorObserver {
+  final List<Route<dynamic>> routes = [];
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute != null) routes.add(route);
+  }
+}
+
 class _Server implements TasksRepository, TaskFieldWrites {
   _Server(List<Task> seed) {
     for (final t in seed) {
@@ -438,6 +483,557 @@ void main() {
       expect(outcome.taskId, isNull);
       expect(store.saved, isNull);
       expect(c.read(timerControllerProvider).isActive, isFalse);
+    });
+  });
+  group('Set end time', () {
+    test('T5 the time goes on the day the session ended, not today', () async {
+      final c = container();
+      final timer = await sessionOn(c); // Oct 20, 09:00
+      now = DateTime(2026, 10, 21, 8); // noticed the next morning
+
+      await timer.stop(endedAt: DateTime(2026, 10, 20, 11));
+
+      expect(server.tasks.single.secondsByDay, {
+        DayKey.of(DateTime(2026, 10, 20)): 2 * 3600,
+      });
+    });
+
+    test('an ordinary Stop still credits the day it is stopped on', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = DateTime(2026, 10, 21, 0, 30); // ran past midnight
+
+      await timer.stop();
+
+      expect(server.tasks.single.secondsByDay.keys, [
+        DayKey.of(DateTime(2026, 10, 21)),
+      ]);
+    });
+
+    DateTime at(int hour, [int minute = 0]) =>
+        DateTime(2026, 10, 20, hour, minute);
+
+    test('T6 a pause after the chosen end is not taken off', () {
+      // 09:00 start, worked to 12:00, paused 12:00-13:00, running since.
+      final clock = SessionClock(startedAt: t0).pause(at(12)).resume(at(13));
+
+      // "I actually stopped at 11:00" is two hours of work.
+      expect(clock.loggedUntil(at(11)), const Duration(hours: 2));
+      // And ending now is unchanged: the pause comes off.
+      expect(clock.loggedUntil(at(14)), const Duration(hours: 4));
+      expect(clock.elapsedAt(at(14)), const Duration(hours: 4));
+    });
+
+    test('a pause before the chosen end still comes off', () {
+      final clock = SessionClock(
+        startedAt: t0,
+      ).pause(at(10)).resume(at(10, 30)).pause(at(12)).resume(at(13));
+
+      expect(
+        clock.loggedUntil(at(11)),
+        const Duration(hours: 1, minutes: 30),
+      );
+    });
+
+    test('a pause the chosen end falls inside comes off up to the end', () {
+      final clock = SessionClock(startedAt: t0).pause(at(10, 30)).resume(at(12));
+
+      expect(
+        clock.loggedUntil(at(11)),
+        const Duration(hours: 1, minutes: 30),
+      );
+    });
+
+    test('a pause still open at Stop is capped at the chosen end too', () {
+      // Paused at noon and never resumed; ended at 11.
+      final after = SessionClock(startedAt: t0).pause(at(12));
+      expect(after.loggedUntil(at(11)), const Duration(hours: 2));
+
+      // Paused at 10 and never resumed; ended at 11: an hour of work.
+      final before = SessionClock(startedAt: t0).pause(at(10));
+      expect(before.loggedUntil(at(11)), const Duration(hours: 1));
+
+      // An earlier finished pause after the end, and an open one after it.
+      final both = SessionClock(
+        startedAt: t0,
+      ).pause(at(12)).resume(at(13)).pause(at(14));
+      expect(both.loggedUntil(at(11)), const Duration(hours: 2));
+    });
+
+    test('it is never negative, and an end before the start is nothing', () {
+      final clock = SessionClock(startedAt: t0).pause(at(12)).resume(at(13));
+      expect(clock.loggedUntil(at(8)), Duration.zero);
+      expect(clock.loggedUntil(t0), Duration.zero);
+    });
+
+    test('paused time with no place on the clock comes off in full', () {
+      // Resumed by a build that kept a total and no list.
+      final clock = SessionClock(
+        startedAt: t0,
+        pausedTotal: const Duration(hours: 1),
+      );
+      expect(clock.loggedUntil(at(11)), const Duration(hours: 1));
+
+      // Half of it placed (after the end), half not.
+      final mixed = SessionClock(
+        startedAt: t0,
+        pausedTotal: const Duration(minutes: 30),
+      ).pause(at(12)).resume(at(12, 30));
+      expect(mixed.pausedTotal, const Duration(hours: 1));
+      expect(
+        mixed.loggedUntil(at(11)),
+        const Duration(hours: 1, minutes: 30),
+      );
+    });
+
+    test('the pauses survive the store, a pause and a confirmation', () {
+      final clock = SessionClock(
+        startedAt: t0,
+        taskId: 't1',
+      ).pause(at(12)).resume(at(13));
+
+      final back = SessionClock.decode(clock.encode())!;
+      expect(back.encode(), clock.encode());
+      expect(back.loggedUntil(at(11)), const Duration(hours: 2));
+
+      final later = back.confirmedNow(at(14)).pause(at(15));
+      expect(later.pauses, hasLength(1));
+      expect(later.loggedUntil(at(11)), const Duration(hours: 2));
+    });
+
+    test('a pauses list that is not one is ignored, not fatal', () {
+      final clock = SessionClock.fromMap({
+        'startedAt': t0.millisecondsSinceEpoch,
+        'pausedMs': 3600000,
+        'pauses': [
+          'soon',
+          [1],
+          [5, 4],
+          ['a', 'b'],
+        ],
+      })!;
+      expect(clock.pauses, isEmpty);
+      expect(clock.loggedUntil(at(11)), const Duration(hours: 1));
+
+      final notAList = SessionClock.fromMap({
+        'startedAt': t0.millisecondsSinceEpoch,
+        'pausedMs': 0,
+        'pauses': 'none',
+      })!;
+      expect(notAList.pauses, isEmpty);
+    });
+
+    test('through the timer: paused 12 to 1, ended at 11, logs two hours',
+        () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = at(12);
+      await timer.pause();
+      now = at(13);
+      await timer.start();
+      now = at(16);
+
+      final outcome = await timer.stop(endedAt: at(11));
+
+      expect(outcome.loggedSeconds, 2 * 3600);
+      expect(server.tasks.single.totalSeconds, 2 * 3600);
+    });
+
+    test('through the timer: still paused at Stop, ended before the pause',
+        () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = at(12);
+      await timer.pause();
+      now = at(16);
+
+      final outcome = await timer.stop(endedAt: at(11));
+
+      expect(outcome.loggedSeconds, 2 * 3600);
+    });
+  });
+
+  group('Stop while a stop is in progress', () {
+    test('T3 the second is ignored: one outcome, the time once', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(minutes: 30));
+      card.gate = Completer<void>(); // the first is still taking the card down
+
+      final first = timer.stop();
+      await Future<void>.delayed(Duration.zero);
+      final second = timer.stop();
+      await Future<void>.delayed(Duration.zero);
+      card.gate!.complete();
+      final outcomes = await Future.wait([first, second]);
+
+      expect(server.tasks.single.totalSeconds, 1800, reason: 'time doubled');
+      expect(outcomes.where((o) => o.loggedSeconds > 0), hasLength(1));
+      expect(outcomes.last.loggedSeconds, 0);
+      expect(outcomes.last.taskId, isNull);
+      expect(store.saved, isNull);
+      expect(c.read(timerControllerProvider).isActive, isFalse);
+      expect(c.read(timerControllerProvider).stopping, isFalse);
+    });
+
+    test('two in the same breath', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(minutes: 30));
+
+      final outcomes = await Future.wait([timer.stop(), timer.stop()]);
+
+      expect(outcomes.where((o) => o.loggedSeconds > 0), hasLength(1));
+      expect(server.tasks.single.totalSeconds, 1800);
+    });
+
+    test('a milestone is reported once', () async {
+      server = _Server([
+        Task(id: 't1', name: 'Spanish', secondsByDay: {'2026-10-01': 19 * 3600}),
+      ]);
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(hours: 2));
+      card.gate = Completer<void>();
+
+      final first = timer.stop();
+      await Future<void>.delayed(Duration.zero);
+      final second = timer.stop();
+      card.gate!.complete();
+      final outcomes = await Future.wait([first, second]);
+
+      expect(outcomes.where((o) => o.reachedMilestone), hasLength(1));
+    });
+
+    test('and the next session can be stopped as usual', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(minutes: 30));
+      await Future.wait([timer.stop(), timer.stop()]);
+
+      await timer.start();
+      now = now.add(const Duration(minutes: 10));
+      final outcome = await timer.stop();
+
+      expect(outcome.loggedSeconds, 600);
+      expect(server.tasks.single.totalSeconds, 1800 + 600);
+    });
+  });
+
+  group('milestones crossed', () {
+    test('two in one session are both reported, lowest first', () async {
+      server = _Server([
+        Task(id: 't1', name: 'Spanish', secondsByDay: {'2026-10-01': 19 * 3600}),
+      ]);
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(hours: 22)); // 19h -> 41h
+
+      final outcome = await timer.stop();
+
+      expect(outcome.milestones, [20, 40]);
+      expect(outcome.milestoneHours, 40);
+      expect(outcome.isFirstMilestone, isTrue);
+      expect(outcome.totalHours, 41);
+    });
+
+    test('one, and none', () async {
+      server = _Server([
+        Task(id: 't1', name: 'Spanish', secondsByDay: {'2026-10-01': 39 * 3600}),
+      ]);
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(hours: 2));
+      final crossed = await timer.stop();
+      expect(crossed.milestones, [40]);
+      expect(crossed.isFirstMilestone, isFalse);
+
+      await timer.start();
+      now = now.add(const Duration(hours: 1));
+      final plain = await timer.stop();
+      expect(plain.milestones, isEmpty);
+      expect(plain.reachedMilestone, isFalse);
+      expect(plain.milestoneHours, isNull);
+    });
+  });
+
+  group('a Stop from the Lock Screen leaves no ghost', () {
+    test('T7 the app coming forward while the session is being taken away',
+        () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(minutes: 30));
+      card.gate = Completer<void>(); // ActivityKit's end() takes a moment
+
+      final stopping = timer.stop(); // sondr://stop
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await timer.sync(); // the app is foregrounded by the same tap
+      card.gate!.complete();
+      await stopping;
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+
+      expect(store.saved, isNull);
+      expect(timer.clock, isNull, reason: 'the clock came back in memory');
+      expect(timer.isTicking, isFalse);
+      expect(
+        c.read(timerControllerProvider).isActive,
+        isFalse,
+        reason: 'Home shows a session that is stored nowhere',
+      );
+      expect(server.tasks.single.totalSeconds, 1800);
+    });
+
+    test('a read that went out before the stop and came back after it',
+        () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(minutes: 30));
+      // Someone else's change to the session, so the read is not a no-op.
+      store.saved = store.saved!.confirmedNow(now);
+
+      final held = Completer<void>();
+      store.holdNextRead = held;
+      final reading = timer.sync(); // the foreground's re-read, in flight
+      await Future<void>.delayed(Duration.zero);
+      await timer.stop();
+      held.complete(); // and only now does the old session arrive
+      await reading;
+
+      expect(store.saved, isNull);
+      expect(timer.clock, isNull);
+      expect(timer.isTicking, isFalse);
+      expect(c.read(timerControllerProvider).isActive, isFalse);
+    });
+
+    test('a session started afterwards is read as usual', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(minutes: 30));
+      await timer.stop();
+
+      await timer.start();
+      // Paused from the Lock Screen: only the store knows.
+      now = now.add(const Duration(minutes: 5));
+      store.saved = store.saved!.pause(now);
+      await timer.sync();
+
+      expect(c.read(timerControllerProvider).status, TimerStatus.paused);
+    });
+  });
+
+  group('on Home', () {
+    late _Pushes pushes;
+
+    Future<ProviderContainer> home(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(390 * 3, 844 * 3);
+      tester.view.devicePixelRatio = 3.0;
+      tester.view.padding = const FakeViewPadding(top: 47 * 3, bottom: 34 * 3);
+      addTearDown(tester.view.reset);
+      pushes = _Pushes();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            nowProvider.overrideWithValue(() => now),
+            sessionStoreProvider.overrideWithValue(store),
+            tasksRepositoryProvider.overrideWithValue(server),
+            liveActivityProvider.overrideWithValue(card),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            navigatorObservers: [pushes],
+            home: const TimerScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final c = ProviderScope.containerOf(
+        tester.element(find.byType(TimerScreen)),
+      );
+      c.read(selectedTaskIdProvider.notifier).select('t1');
+      await tester.pumpAndSettle();
+      return c;
+    }
+
+    Future<void> after(WidgetTester tester, Duration d) async {
+      now = now.add(d);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    Future<void> done(WidgetTester tester) =>
+        tester.pumpWidget(const SizedBox.shrink());
+
+    testWidgets('Stop tapped twice opens one camera', (tester) async {
+      final c = await home(tester);
+      await tester.tap(find.text('Start'));
+      await after(tester, const Duration(minutes: 30));
+
+      await tester.tap(find.text('Stop'));
+      await tester.tap(find.text('Stop'), warnIfMissed: false);
+      await tester.pumpAndSettle();
+
+      expect(pushes.routes, hasLength(1));
+      expect(find.byType(SondrCameraScreen), findsOneWidget);
+      expect(server.tasks.single.totalSeconds, 1800);
+      expect(c.read(timerControllerProvider).isActive, isFalse);
+      await done(tester);
+    });
+
+    testWidgets('the button and the Lock Screen card together: one camera',
+        (tester) async {
+      final c = await home(tester);
+      await tester.tap(find.text('Start'));
+      await after(tester, const Duration(minutes: 30));
+
+      card.gate = Completer<void>(); // the first stop is held mid-way
+      await tester.tap(find.text('Stop'));
+      await tester.pump();
+      await tester.pump();
+      expect(server.tasks.single.totalSeconds, 1800, reason: 'credited');
+      card.taps.add('stop');
+      await tester.pump();
+      await tester.pump();
+      card.gate!.complete();
+      await tester.pumpAndSettle();
+
+      expect(pushes.routes, hasLength(1));
+      expect(server.tasks.single.totalSeconds, 1800);
+      expect(store.saved, isNull);
+      expect(c.read(timerControllerProvider).isActive, isFalse);
+      await done(tester);
+    });
+
+    testWidgets('Stop tapped twice on a milestone: one celebration',
+        (tester) async {
+      server.docs['t1'] = Task(
+        id: 't1',
+        name: 'Spanish',
+        secondsByDay: {'2026-10-01': 19 * 3600 + 1800},
+      ).toMap();
+      await home(tester);
+      await tester.tap(find.text('Start'));
+      await after(tester, const Duration(minutes: 40));
+
+      await tester.tap(find.text('Stop'));
+      await tester.tap(find.text('Stop'), warnIfMissed: false);
+      await tester.pumpAndSettle();
+
+      expect(pushes.routes, hasLength(1));
+      expect(find.byType(MilestoneCelebrationScreen), findsOneWidget);
+      await done(tester);
+    });
+
+    testWidgets('a milestone crossed by a session under a minute is celebrated',
+        (tester) async {
+      server.docs['t1'] = Task(
+        id: 't1',
+        name: 'Spanish',
+        secondsByDay: {'2026-10-01': 20 * 3600 - 30},
+      ).toMap();
+      await home(tester);
+      await tester.tap(find.text('Start'));
+      await after(tester, const Duration(seconds: 40));
+
+      await tester.tap(find.text('Stop'));
+      await tester.pumpAndSettle();
+
+      final shown = tester.widget<MilestoneCelebrationScreen>(
+        find.byType(MilestoneCelebrationScreen),
+      );
+      expect(shown.milestoneHours, 20);
+      expect(shown.isFirst, isTrue);
+      expect(shown.sessionSeconds, 40);
+      expect(find.text('20 hrs'), findsOneWidget);
+      await done(tester);
+    });
+
+    testWidgets('under a minute and no milestone: logged, and nothing opens',
+        (tester) async {
+      await home(tester);
+      await tester.tap(find.text('Start'));
+      await after(tester, const Duration(seconds: 40));
+
+      await tester.tap(find.text('Stop'));
+      await tester.pumpAndSettle();
+
+      expect(pushes.routes, isEmpty);
+      expect(server.tasks.single.totalSeconds, 40);
+      expect(find.textContaining('Logged'), findsOneWidget);
+      // The notice clears itself.
+      await tester.pump(const Duration(seconds: 3));
+      await done(tester);
+    });
+
+    testWidgets('two milestones in one session are celebrated one after another',
+        (tester) async {
+      server.docs['t1'] = Task(
+        id: 't1',
+        name: 'Spanish',
+        secondsByDay: {'2026-10-01': 19 * 3600},
+      ).toMap();
+      // A 22-hour session, confirmed as real along the way so nothing
+      // asks about it: 19h -> 41h.
+      store.saved = SessionClock(
+        startedAt: t0,
+        taskId: 't1',
+        confirmedAt: const Duration(hours: 21),
+      );
+      now = t0.add(const Duration(hours: 22));
+      await home(tester);
+
+      await tester.tap(find.text('Stop'));
+      await tester.pumpAndSettle();
+
+      MilestoneCelebrationScreen shown() => tester.widget(
+        find.byType(MilestoneCelebrationScreen),
+      );
+      expect(shown().milestoneHours, 20, reason: 'lowest first');
+      expect(shown().isFirst, isTrue);
+      expect(find.text("You've reached your first milestone"), findsOneWidget);
+      expect(pushes.routes, hasLength(1), reason: 'one at a time');
+
+      Navigator.of(tester.element(find.byType(MilestoneCelebrationScreen))).pop();
+      await tester.pumpAndSettle();
+      expect(shown().milestoneHours, 40);
+      expect(shown().isFirst, isFalse);
+      expect(find.text("You've reached another milestone"), findsOneWidget);
+      expect(pushes.routes, hasLength(2));
+
+      Navigator.of(tester.element(find.byType(MilestoneCelebrationScreen))).pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(MilestoneCelebrationScreen), findsNothing);
+      expect(pushes.routes, hasLength(2), reason: 'and no camera after');
+      await done(tester);
+    });
+
+    testWidgets(
+        'Stop on the Lock Screen card, the app coming forward as it lands: '
+        'nothing stored, nothing on Home', (tester) async {
+      final c = await home(tester);
+      await tester.tap(find.text('Start'));
+      await after(tester, const Duration(minutes: 30));
+      expect(store.saved, isNotNull);
+
+      card.gate = Completer<void>();
+      card.taps.add('stop'); // sondr://stop
+      await tester.pump();
+      await tester.pump();
+      // The tap is what brought the app forward.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.pump();
+      card.gate!.complete();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 2));
+
+      final timer = c.read(timerControllerProvider.notifier);
+      expect(store.saved, isNull, reason: 'the stored session');
+      expect(timer.clock, isNull, reason: 'the in-memory clock');
+      expect(timer.isTicking, isFalse);
+      expect(c.read(timerControllerProvider).isActive, isFalse);
+      expect(server.tasks.single.totalSeconds, 1800);
+      expect(pushes.routes, hasLength(1), reason: 'its one camera');
+      await done(tester);
     });
   });
 }

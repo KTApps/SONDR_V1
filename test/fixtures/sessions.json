@@ -67,6 +67,19 @@
       },
       "nowMs": 1760002700000,
       "elapsedMs": 2700000
+    },
+    {
+      "name": "two finished pauses written down, and their total",
+      "session": {
+        "startedAt": 1760000000000,
+        "pausedMs": 900000,
+        "pauses": [
+          [1760000600000, 1760000900000],
+          [1760001800000, 1760002400000]
+        ]
+      },
+      "nowMs": 1760003600000,
+      "elapsedMs": 2700000
     }
   ]
 }

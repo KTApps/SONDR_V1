@@ -7,7 +7,7 @@ import {
   assertSucceeds,
 } from '@firebase/rules-unit-testing';
 import {
-  FieldPath, Timestamp, arrayRemove, arrayUnion, collection, collectionGroup, deleteDoc, doc, getDoc, getDocs,
+  FieldPath, Timestamp, arrayRemove, arrayUnion, collection, collectionGroup, deleteDoc, doc, documentId, getDoc, getDocs,
   deleteField, increment, limit, orderBy, query, runTransaction, serverTimestamp, setDoc, updateDoc, where,
   writeBatch,
 } from 'firebase/firestore';

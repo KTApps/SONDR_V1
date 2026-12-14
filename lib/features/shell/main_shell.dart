@@ -317,7 +317,7 @@ class _TabSwipeRecognizer extends HorizontalDragGestureRecognizer {
 
 /// A minimal text-only bottom tab bar: "Home · Posts · Profile" as labels, no
 /// icons. Public only so a test can pump it without the three tab screens
-/// (and the Firebase each of them wants) coming with it. The selected tab is brighter (white, bold) with a short underline;
+/// (and the Firebase each of them wants) coming with it. The selected tab is brighter (white, bold), with no underline;
 /// unselected tabs are dim grey. Pure greyscale, surface-toned, and slim.
 class TextTabBar extends StatelessWidget {
   const TextTabBar({
@@ -391,7 +391,7 @@ class TextTabBar extends StatelessWidget {
                   // ripple, and the bounds here are the full tab cell — so a
                   // tap flashed a grey rectangle over the tab. Switching tabs
                   // is instant and the selected tab already says so with its
-                  // weight and underline; there is nothing for a ripple to
+                  // weight and colour; there is nothing for a ripple to
                   // report.
                   //
                   // `opaque` keeps the tap target exactly what it was: the
@@ -450,15 +450,10 @@ class _TabLabel extends StatelessWidget {
           ),
         ),
         const SizedBox(height: TextTabBar._nameToUnderline),
-        // Short underline only under the selected tab.
-        Container(
-          height: TextTabBar._underline,
-          width: 16,
-          decoration: BoxDecoration(
-            color: selected ? activeColor : Colors.transparent,
-            borderRadius: BorderRadius.circular(1),
-          ),
-        ),
+        // Where the underline used to be. Nothing is drawn — the selected
+        // tab is said by its colour and weight alone — but its space stays,
+        // so no name has moved.
+        const SizedBox(height: TextTabBar._underline, width: 16),
       ],
     );
   }

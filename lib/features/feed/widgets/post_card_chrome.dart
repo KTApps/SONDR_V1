@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/theme/greyscale_tokens.dart';
 import '../feed_days.dart';
 import '../../profile/other_profile_screen.dart';
+import '../../profile/public_profile.dart';
 import '../models/post.dart';
 import 'post_chrome.dart' show kTextShadows;
 
@@ -41,6 +42,11 @@ class PostHeader extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tokens = GreyscaleTokens.of(context);
+    // The handle they hold now, over the copy the post was written with.
+    final author = PostAuthor(
+      username: liveHandle(ref, authorUid, this.author.username),
+      displayName: this.author.displayName,
+    );
     return GestureDetector(
       key: kPostHeaderKey,
       behavior: HitTestBehavior.opaque,

@@ -220,11 +220,14 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> {
       );
     }
 
-    Set<String> handlesOf(List<Friendship> list) =>
-        {for (final f in list) f.otherIdentity(uid)?.username ?? ''};
-    final areFriends = handlesOf(friends);
-    final sent = handlesOf(outgoing);
-    final received = handlesOf(incoming);
+    // By who they are, not by the handle the friendship was made under:
+    // that copy is never rewritten, so a friend who has since changed
+    // handle was found by the new one and offered "Add".
+    Set<String> uidsOf(List<Friendship> list) =>
+        {for (final f in list) f.otherUid(uid)};
+    final areFriends = uidsOf(friends);
+    final sent = uidsOf(outgoing);
+    final received = uidsOf(incoming);
 
     return ListView(
       padding: EdgeInsets.zero,
@@ -238,16 +241,16 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> {
             // is, so a tap on the name and a tap on the action still mean
             // two different things.
             onTap: () => openProfile(context, ref, m.uid, handle: m.handle),
-            status: areFriends.contains(m.handle)
+            status: areFriends.contains(m.uid)
                 ? 'Friends'
-                : sent.contains(m.handle)
+                : sent.contains(m.uid)
                     ? 'Requested'
-                    : received.contains(m.handle)
+                    : received.contains(m.uid)
                         ? 'Sent you a request'
                         : null,
-            trailing: areFriends.contains(m.handle) ||
-                    sent.contains(m.handle) ||
-                    received.contains(m.handle)
+            trailing: areFriends.contains(m.uid) ||
+                    sent.contains(m.uid) ||
+                    received.contains(m.uid)
                 ? null
                 : SondrAction(
                     label: 'Add',
@@ -363,6 +366,7 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> {
                   // A request is a decision, so both answers stay on the row.
                   _FriendRow(
                     identity: f.otherIdentity(uid ?? ''),
+                    uid: f.otherUid(uid ?? ''),
                     onTap: () => _openOther(context, ref, f, uid),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -413,6 +417,7 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> {
                     ],
                     child: _FriendRow(
                       identity: f.otherIdentity(uid ?? ''),
+                      uid: f.otherUid(uid ?? ''),
                       onTap: () => _openOther(context, ref, f, uid),
                       status: 'Requested',
                     ),
@@ -461,6 +466,7 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> {
                   ],
                   child: _FriendRow(
                     identity: f.otherIdentity(uid ?? ''),
+                    uid: f.otherUid(uid ?? ''),
                     onTap: () => _openOther(context, ref, f, uid),
                   ),
                 ),
@@ -622,9 +628,10 @@ class _Capped extends StatelessWidget {
 /// No "@" — the handle IS the name here. There is no photo in the data model
 /// yet, so the square is a surface-toned placeholder rather than an avatar; it
 /// is deliberately a rounded square, not a circle, and never a white fill.
-class _FriendRow extends StatelessWidget {
+class _FriendRow extends ConsumerWidget {
   const _FriendRow({
     required this.identity,
+    this.uid,
     this.status,
     this.trailing,
     this.onTap,
@@ -632,6 +639,11 @@ class _FriendRow extends StatelessWidget {
   });
 
   final FriendIdentity? identity;
+
+  /// Whose row it is. With it the name is the handle they hold NOW; the
+  /// friendship's own copy is from the day of the request and is never
+  /// rewritten, so it is only what shows until that is known.
+  final String? uid;
 
   /// What stands before the name in place of the placeholder square — a
   /// search result's photo or initial.
@@ -663,11 +675,12 @@ class _FriendRow extends StatelessWidget {
       (hasAction ? actionHeight : photo) + _kRowPad * 2;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final tokens = GreyscaleTokens.of(context);
     final theme = Theme.of(context);
     final scale = figmaScale(context);
-    final name = identity?.username ?? 'Unknown';
+    final stored = identity?.username ?? 'Unknown';
+    final name = uid == null ? stored : liveHandle(ref, uid!, stored);
 
     final row = Padding(
       padding: EdgeInsets.symmetric(

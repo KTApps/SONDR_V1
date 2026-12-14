@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import '../../../shared/sideways_drag.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 
 import '../../photos/capture_crop.dart';
@@ -127,7 +128,8 @@ class _DayPagerState extends State<DayPager> {
     final width = MediaQuery.sizeOf(context).width - kDayPageInset;
     return SizedBox(
       height: width / kCaptureAspect,
-      child: NotificationListener<ScrollStartNotification>(
+      // The pager's own, at its first photo and its last: never a tab swipe.
+      child: OwnsSidewaysDrag(child: NotificationListener<ScrollStartNotification>(
         onNotification: (n) {
           if (n.dragDetails != null) {
             _start.page = (n.metrics.pixels / _stride).round();
@@ -160,7 +162,7 @@ class _DayPagerState extends State<DayPager> {
           ],
         ),
       ),
-      ),
+      )),
     );
   }
 }

@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sondr/core/theme/app_theme.dart';
+import 'package:sondr/core/theme/greyscale_tokens.dart';
 import 'package:sondr/features/shell/main_shell.dart';
 
 /// The bottom tab bar.
@@ -120,24 +121,65 @@ void main() {
     );
   });
 
-  testWidgets('the selected tab keeps its underline and colours', (
-    tester,
-  ) async {
+  testWidgets('the selected tab is white, the others grey, and nothing is '
+      'drawn under any of them', (tester) async {
     await pumpBar(tester, index: 1);
-    final underlines = tester.widgetList<Container>(
-      find.descendant(
-        of: find.byType(TextTabBar),
-        matching: find.byType(Container),
-      ),
-    );
-    final colours = underlines
-        .map((c) => (c.decoration as BoxDecoration?)?.color)
-        .toList();
-    // Exactly one is painted; the other two are transparent.
-    expect(colours.where((c) => c == Colors.transparent).length, 2);
-    expect(colours.where((c) => c != Colors.transparent).length, 1);
-    expect(tester.getSize(find.byType(TextTabBar)).height, greaterThan(0));
+    final tokens = GreyscaleTokens.of(tester.element(find.byType(TextTabBar)));
+    Color? colourOf(String label) =>
+        tester.widget<Text>(find.text(label)).style!.color;
+    expect(colourOf('Posts'), tokens.textPrimary);
+    expect(colourOf('Home'), tokens.textTertiary);
+    expect(colourOf('Profile'), tokens.textTertiary);
+
+    // No underline: nothing in the bar paints a box of its own.
+    for (final type in [Container, DecoratedBox, ColoredBox, Divider]) {
+      expect(
+        find.descendant(
+          of: find.byType(TextTabBar),
+          matching: find.byType(type),
+        ),
+        findsNothing,
+        reason: '$type under a tab name',
+      );
+    }
   });
+
+  for (final scale in [0.824, 1.0, 1.235]) {
+    testWidgets('at textScaler $scale: no underline, and no name has moved '
+        'from where it stood above one', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await pumpBar(tester, index: 0);
+      expect(tester.takeException(), isNull);
+
+      final bar = tester.getRect(find.byType(TextTabBar));
+      final namesTop = TextTabBar.namesTop(
+        tester.element(find.byType(TextTabBar)),
+      );
+      double? centre;
+      for (final label in ['Home', 'Posts', 'Profile']) {
+        final r = tester.getRect(find.text(label));
+        // The name sits as it did with the underline's 4 + 2 beneath it.
+        expect(r.top, moreOrLessEquals(bar.top + namesTop, epsilon: 0.01));
+        expect(r.bottom + 4 + 2, lessThanOrEqualTo(bar.bottom + 0.01));
+        centre ??= r.center.dy;
+        expect(r.center.dy, moreOrLessEquals(centre, epsilon: 0.01));
+      }
+      // Each name centred in its third of the bar.
+      final third = bar.width / 3;
+      expect(
+        tester.getCenter(find.text('Posts')).dx,
+        moreOrLessEquals(bar.left + third * 1.5, epsilon: 0.5),
+      );
+      expect(
+        find.descendant(
+          of: find.byType(TextTabBar),
+          matching: find.byType(Container),
+        ),
+        findsNothing,
+      );
+    });
+  }
 }
 
 class _PinnedTab extends SelectedTab {

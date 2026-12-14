@@ -21,6 +21,15 @@ import 'models/post.dart';
 /// `posts` collection; each carries an `audience` array (the author's accepted
 /// friends at post time + self) so the feed is a single array-contains query and
 /// the read rule needs no per-post friendship lookup.
+/// The comment a reply was for is not there any more. Thrown by
+/// [PostsRepository.addComment] before it writes anything.
+class CommentGone implements Exception {
+  const CommentGone();
+}
+
+/// What the sheet says for [CommentGone].
+const String kCommentGone = 'This comment was deleted.';
+
 class PostsRepository {
   PostsRepository({
     required this.db,
@@ -242,7 +251,18 @@ class PostsRepository {
   /// the counter on the post.
   ///
   /// [authorUid] is who to tell; the writer says nothing to yourself.
-  Future<void> setLike(String postId, bool liked, {String? authorUid}) async {
+  ///
+  /// [audience] is who the caller's copy of the post reaches, when it has
+  /// one. Outside it, nothing is sent: the rules take a like — and an
+  /// unlike — only from somebody the post still reaches, so the batch
+  /// would go out only to be refused.
+  Future<void> setLike(
+    String postId,
+    bool liked, {
+    String? authorUid,
+    List<String>? audience,
+  }) async {
+    if (audience != null && !audience.contains(uid)) return;
     final me = await _author();
     final likeRef = db
         .collection('users')
@@ -342,11 +362,28 @@ class PostsRepository {
     final postAuthor = (post.data()?['authorUid'] as String?) ?? '';
     String? parentAuthor;
     if (parentId != null) {
-      final parent = await _posts
-          .doc(postId)
-          .collection('comments')
-          .doc(parentId)
-          .get();
+      // The comment being answered may have gone while its replies stayed
+      // on screen — a reply outlives its parent as a top-level row (see
+      // threadOf), with Reply still under it. The rules take a reply only
+      // under a parent that exists, so that one was sent to be refused and
+      // reported as "Couldn't post comment", which no retry could fix. Say
+      // what happened instead, before anything is written.
+      //
+      // To anyone but the post's author a missing comment reads as a
+      // refusal, not as "not there" (the read rule looks at the document),
+      // so both are the same answer here.
+      final DocumentSnapshot<Map<String, dynamic>> parent;
+      try {
+        parent = await _posts
+            .doc(postId)
+            .collection('comments')
+            .doc(parentId)
+            .get();
+      } on FirebaseException catch (e) {
+        if (e.code == 'permission-denied') throw const CommentGone();
+        rethrow;
+      }
+      if (!parent.exists) throw const CommentGone();
       parentAuthor = parent.data()?['authorUid'] as String?;
     }
     final commentRef = _posts.doc(postId).collection('comments').doc();

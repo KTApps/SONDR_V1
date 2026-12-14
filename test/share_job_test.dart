@@ -288,6 +288,12 @@ void main() {
         final r = runner(backend, store: store);
         await r.begin(milestone());
         await settle(r, 'post-1');
+        // A failure after the post is live says nothing on the line, so
+        // the line going quiet is not the retry being over: the record
+        // going is.
+        for (var i = 0; i < 200 && store.jobs.isNotEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
         expect(store.jobs, isEmpty, reason: 'retried and done');
         expect(backend.posts.length, 1);
         expect(backend.writes, ['post-1']);

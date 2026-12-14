@@ -13,6 +13,7 @@ import '../photos/collages_repository.dart';
 import '../photos/models/photo.dart';
 import '../photos/photo_refresh.dart';
 import '../photos/photos_repository.dart';
+import '../photos/your_work.dart';
 import 'models/post.dart';
 import 'posts_repository.dart';
 import 'share_job.dart';
@@ -120,9 +121,27 @@ class FirebaseShareBackend implements ShareBackend {
   @override
   Future<List<String>> audience() => posts.audience();
 
+  /// A milestone with no collage record is given the one a crossing
+  /// composes — the whole band — so that, shared, it reads as shared.
   @override
-  Future<void> setCover(String taskId, int milestoneHours, {String? coverUrl, String? thumbUrl, String? postId}) =>
-      collages.setCover(taskId, milestoneHours, coverUrl: coverUrl, thumbUrl: thumbUrl, postId: postId);
+  Future<void> setCover(
+    String taskId,
+    int milestoneHours, {
+    String? coverUrl,
+    String? thumbUrl,
+    String? postId,
+    DateTime? reachedAt,
+  }) => collages.setCover(
+    taskId,
+    milestoneHours,
+    coverUrl: coverUrl,
+    thumbUrl: thumbUrl,
+    postId: postId,
+    reachedAt: reachedAt,
+    compose: () async => [
+      for (final p in await photos.photosForBand(taskId, milestoneHours)) p.id,
+    ],
+  );
 
   /// The tags go in one write, and one write fails whole when any of its
   /// photos has been deleted since the share began. The post is live by
@@ -229,6 +248,15 @@ final shareJobRunnerProvider = Provider<ShareJobRunner?>((ref) {
     cached: cachedBytesOf,
     onTrace: (t) => ref.read(lastShareTraceProvider.notifier).set(t),
     onPrivateSaved: () => invalidatePhotoViewsWith(ref),
+    onLinked: () async {
+      invalidatePhotoViewsWith(ref);
+      // "Your work", if it has been opened, read again before the runner
+      // lets the milestone go. Not waited for long: offline it may not
+      // answer.
+      if (ref.exists(workDataProvider)) {
+        await ref.read(workDataProvider.future).timeout(const Duration(seconds: 10));
+      }
+    },
   );
   // This account's jobs, picked up as soon as there is a runner for it —
   // at launch, and again when somebody else signs in and back.
@@ -243,6 +271,18 @@ final shareJobsDebugProvider = FutureProvider.autoDispose<List<ShareJob>>((ref) 
   ref.watch(shareStatesProvider);
   if (runner == null) return const [];
   return runner.store.load();
+});
+
+/// The milestones with a share in hand, as "Your work" names them
+/// (`taskId|hours`): not offered for sharing meanwhile. See
+/// [ShareJobRunner.sharingMilestones].
+final sharingMilestonesProvider = Provider<Set<String>>((ref) {
+  final runner = ref.watch(shareJobRunnerProvider);
+  if (runner == null) return const {};
+  void listener() => ref.invalidateSelf();
+  runner.sharingMilestones.addListener(listener);
+  ref.onDispose(() => runner.sharingMilestones.removeListener(listener));
+  return runner.sharingMilestones.value;
 });
 
 /// What every job is doing, by post id, as the runner reports it. Empty

@@ -162,6 +162,7 @@ sealed class Post {
     this.likeCount = 0,
     this.commentCount = 0,
     this.pending = false,
+    this.audience,
   });
 
   final String id;
@@ -188,6 +189,23 @@ sealed class Post {
   final int likeCount;
   final int commentCount;
 
+  /// Who the post reaches, as this copy of it says. Null where there is no
+  /// such list to read — a mock, a card drawn before its post is written.
+  final List<String>? audience;
+
+  /// Whether [uid] may still like and unlike this post, as far as this
+  /// copy can tell.
+  ///
+  /// The rules take a like only from somebody in the audience. A post can
+  /// stay on screen after its author has taken me out of it — a page left
+  /// open, a profile's list read a moment before — and a Like tapped there
+  /// was a write sent only to be refused, the unlike included. True when
+  /// the copy carries no audience: not knowing is not a reason to refuse.
+  bool reaches(String? uid) {
+    final list = audience;
+    return list == null || (uid != null && list.contains(uid));
+  }
+
   PostType get type;
 
   factory Post.fromMap(String id, Map<String, dynamic> map) {
@@ -201,6 +219,9 @@ sealed class Post {
     final likeCount = _int(map['likeCount']);
     final commentCount = _int(map['commentCount']);
     final pending = map['pending'] == true;
+    final audience = map['audience'] is List
+        ? [for (final u in map['audience'] as List) '$u']
+        : null;
 
     switch (map['type']) {
       case 'milestone':
@@ -214,6 +235,7 @@ sealed class Post {
           likeCount: likeCount,
           commentCount: commentCount,
           pending: pending,
+          audience: audience,
           taskName: (map['taskName'] as String?) ?? '',
           milestoneHours: _int(map['milestoneHours']),
           totalHours: _int(map['totalHours']),
@@ -238,6 +260,7 @@ sealed class Post {
           likeCount: likeCount,
           commentCount: commentCount,
           pending: pending,
+          audience: audience,
           taskName: (map['taskName'] as String?) ?? '',
           sessionSeconds: _int(map['sessionSeconds']),
           bandSeconds: map['bandSeconds'] is num
@@ -261,6 +284,7 @@ class MilestonePost extends Post {
     super.likeCount,
     super.commentCount,
     super.pending,
+    super.audience,
     required this.taskName,
     required this.milestoneHours,
     required this.totalHours,
@@ -324,6 +348,7 @@ class SessionPost extends Post {
     super.likeCount,
     super.commentCount,
     super.pending,
+    super.audience,
     required this.taskName,
     required this.sessionSeconds,
     this.bandSeconds,

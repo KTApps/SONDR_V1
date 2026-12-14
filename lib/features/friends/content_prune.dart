@@ -45,11 +45,23 @@ class ContentPruner {
   ///
   /// Idempotent by construction: `arrayRemove` of something already gone is
   /// a no-op, so a retry costs writes and changes nothing.
-  Future<void> pruneMyContentFor(String targetUid) async {
-    if (targetUid.isEmpty || targetUid == uid) return;
-    await pending.add(targetUid);
-    await _run(targetUid);
+  ///
+  /// One run per target at a time: unfriending prunes from the button, and
+  /// the friend list changing prunes from the reconcile a moment later —
+  /// the second is handed the first rather than reading it all again.
+  Future<void> pruneMyContentFor(String targetUid) {
+    if (targetUid.isEmpty || targetUid == uid) return Future<void>.value();
+    return _running[targetUid] ??= () async {
+      try {
+        await pending.add(targetUid);
+        await _run(targetUid);
+      } finally {
+        unawaited(_running.remove(targetUid));
+      }
+    }();
   }
+
+  final Map<String, Future<void>> _running = {};
 
   /// Retry whatever a previous run did not finish. Called at launch.
   ///
@@ -67,12 +79,22 @@ class ContentPruner {
 
   Future<void> _run(String targetUid) async {
     final paths = await audiences.mine();
+    Object? failed;
     for (var i = 0; i < paths.length; i += batchLimit) {
       // Each chunk resolves only when the server has it; an offline commit
       // never resolves at all, so the entry stays pending and the next
-      // launch tries again.
-      await audiences.removeFrom(paths.skip(i).take(batchLimit).toList(), targetUid);
+      // launch tries again. A chunk that fails does not stop the ones
+      // after it — they are out of that much sooner — but the entry stays.
+      try {
+        await audiences.removeFrom(
+          paths.skip(i).take(batchLimit).toList(),
+          targetUid,
+        );
+      } catch (e) {
+        failed ??= e;
+      }
     }
+    if (failed != null) throw failed;
     await pending.remove(targetUid);
   }
 }

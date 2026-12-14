@@ -12,6 +12,7 @@ import '../../../core/utils/relative_time.dart';
 import '../../../shared/cached_photo.dart';
 import '../../../shared/sondr_error.dart';
 import '../../profile/other_profile_screen.dart';
+import '../../profile/public_profile.dart';
 import '../models/post.dart';
 import '../posts_repository.dart';
 import 'comments_sheet.dart';
@@ -74,6 +75,11 @@ class PostAuthorRow extends ConsumerWidget {
     final tokens = GreyscaleTokens.of(context);
     final theme = Theme.of(context);
     final scale = figmaScale(context);
+    // The handle they hold now, over the copy the post was written with.
+    final author = PostAuthor(
+      username: liveHandle(ref, authorUid, this.author.username),
+      displayName: this.author.displayName,
+    );
     final primary = onPhoto ? kOnPhoto : tokens.textPrimary;
     final secondary = onPhoto ? kOnPhotoDim : tokens.textTertiary;
     final shadows = onPhoto ? kTextShadows : null;
@@ -176,6 +182,10 @@ class PostInteractions extends ConsumerStatefulWidget {
 class _PostInteractionsState extends ConsumerState<PostInteractions> {
   String? _error;
 
+  /// The rules refused a like from here: I am not in this post's audience
+  /// any more, whatever the copy on screen says.
+  bool _refused = false;
+
   @override
   Widget build(BuildContext context) {
     final post = widget.post;
@@ -197,27 +207,40 @@ class _PostInteractionsState extends ConsumerState<PostInteractions> {
     // labels are the full-emphasis action style (15/bold/textPrimary), the
     // same as every SondrAction: with the figures gone there is nothing left
     // for a dimmer tone to separate them from.
-    Widget action({required String label, required VoidCallback? onTap}) =>
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              vertical: PostInteractions.verticalPad * scale,
-            ),
-            child: Text(
-              label,
-              style: PostInteractions.wordStyle(context)?.copyWith(
-                color: labelColor,
-                shadows: shadows,
-              ),
+    Widget action({
+      required String label,
+      required VoidCallback? onTap,
+      bool enabled = true,
+    }) {
+      final word = GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: enabled ? onTap : null,
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            vertical: PostInteractions.verticalPad * scale,
+          ),
+          child: Text(
+            label,
+            style: PostInteractions.wordStyle(context)?.copyWith(
+              color: labelColor,
+              shadows: shadows,
             ),
           ),
-        );
+        ),
+      );
+      // Dimmed, not recoloured: DESIGN.md's disabled look.
+      return enabled ? word : Opacity(opacity: 0.4, child: word);
+    }
 
     // An author cannot like their own post; the word there is "Likes",
     // which opens who did.
-    final mine = post.authorUid == ref.watch(currentUidProvider);
+    final me = ref.watch(currentUidProvider);
+    final mine = post.authorUid == me;
+    // Taken out of the audience — by what this copy of the post says, or
+    // by the rules having said so to a like sent from a stale copy. The
+    // word stays, so the row does not jump, and says what was true ("Liked"
+    // if I had); it only stops being something to tap.
+    final reached = !_refused && post.reaches(me);
     final row = Row(
       children: [
         if (mine)
@@ -228,17 +251,32 @@ class _PostInteractionsState extends ConsumerState<PostInteractions> {
         else
         action(
           label: liked ? 'Liked' : 'Like',
+          enabled: reached,
           onTap: repo == null
               ? null
               : () async {
                   try {
-                    await repo.setLike(post.id, !liked, authorUid: post.authorUid);
+                    await repo.setLike(
+                      post.id,
+                      !liked,
+                      authorUid: post.authorUid,
+                      audience: post.audience,
+                    );
                     if (mounted && _error != null) {
                       setState(() => _error = null);
                     }
                   } on FirebaseException catch (e) {
                     debugPrint('SONDR like error: ${e.code} :: ${e.message}');
-                    if (mounted) {
+                    if (!mounted) return;
+                    // A refusal is not a failure to try again: the copy on
+                    // screen was older than the audience. One write found
+                    // that out; there is not a second.
+                    if (e.code == 'permission-denied') {
+                      setState(() {
+                        _refused = true;
+                        _error = null;
+                      });
+                    } else {
                       setState(() => _error = 'Couldn’t update like.');
                     }
                   } catch (e) {

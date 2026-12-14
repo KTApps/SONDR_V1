@@ -223,6 +223,40 @@ final publicProfileProvider =
   );
 });
 
+/// The handle somebody holds NOW, or null when it cannot be said yet.
+///
+/// A friendship, a notice and a post each copy their author's handle when
+/// they are written, and nothing ever rewrites the copies — so after a
+/// handle change every one of them went on printing the old name. This is
+/// the name read back from where its owner publishes it.
+///
+/// It rides [publicProfileProvider], which is kept for the life of the
+/// app: one read per person however many rows name them, never one per
+/// row or per rebuild. Null while that read is out, when they have
+/// published nothing, and when it fails — see [liveHandle], which is what
+/// a row calls.
+///
+/// Mine comes from my own profile instead. It costs nothing, and it is
+/// right the moment I change it, where the published copy held here would
+/// not be re-read until the next launch.
+final liveHandleProvider =
+    Provider.autoDispose.family<String?, String>((ref, ofUid) {
+  if (ofUid.isEmpty) return null;
+  final String? handle;
+  if (ofUid == ref.watch(currentUidProvider)) {
+    handle = ref.watch(currentProfileProvider).value?.username;
+  } else {
+    handle = ref.watch(publicProfileProvider(ofUid)).value?.handle;
+  }
+  return handle == null || handle.isEmpty ? null : handle;
+});
+
+/// The handle to print for [uid]: the one they hold now, and until that is
+/// known — or if it never can be — the [stored] copy the row came with.
+/// Never blank because of the lookup, and never an error.
+String liveHandle(WidgetRef ref, String uid, String stored) =>
+    ref.watch(liveHandleProvider(uid)) ?? stored;
+
 /// How a friend mirror is read. A seam, so a test can watch the reads
 /// happen — the thing that was wrong here is a read that never happened
 /// again.
@@ -325,11 +359,17 @@ Future<void> publishTo(
   required Profile? profile,
   required List<Task> tasks,
 }) async {
+  // Only what this process published AS THIS ACCOUNT. The memory outlives
+  // an account: delete one, sign up again and claim the handle it let go,
+  // and the new account's copy says word for word what the old one's did —
+  // so it was taken for already published, and nobody could find the new
+  // account until the app was relaunched.
+  final remembered = _lastPublished?.uid == target.uid ? _lastPublished : null;
   final mine = profileToPublish(
     uid: target.uid,
     profile: profile,
     tasks: tasks,
-    published: _lastPublished,
+    published: remembered,
   );
   if (mine == null) return;
   PublicProfile? published;

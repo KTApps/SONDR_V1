@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart' show Source;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sondr/core/theme/app_theme.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -11,6 +12,7 @@ import 'package:sondr/core/backend.dart';
 import 'package:sondr/features/auth/models/profile.dart';
 import 'package:sondr/features/auth/profile_repository.dart';
 import 'package:sondr/features/first_run/first_run.dart';
+import 'package:sondr/features/friends/audience_widen.dart';
 import 'package:sondr/features/friends/friends_repository.dart';
 import 'package:sondr/features/friends/models/friendship.dart';
 import 'package:sondr/features/photos/models/photo.dart';
@@ -68,6 +70,7 @@ void main() {
     Widget app({
       required Future<List<Photo>> Function(Ref) gallery,
       Future<void> Function(BuildContext, List<String>)? precache,
+      List<Override> extra = const [],
     }) =>
         ProviderScope(
           overrides: [
@@ -86,6 +89,7 @@ void main() {
             // Nothing to show before Home: the gate waits for that decision,
             // and its real one reads the phone.
             firstRunProvider.overrideWith((ref) async => null),
+            ...extra,
           ],
           child: MaterialApp(theme: AppTheme.dark(), home: const BootGate()),
         );
@@ -123,6 +127,36 @@ void main() {
       expect(asked, contains(photo.photoUrl), reason: 'the hero was asked for');
     });
 
+    testWidgets(
+        'the audience check is handed the friend list at launch and on each change, never before it is known',
+        (tester) async {
+      ignoreFirebaseAbsence();
+      final handed = <Set<String>>[];
+      await tester.pumpWidget(app(
+        gallery: (ref) async => [photo],
+        precache: (context, urls) async {},
+        extra: [
+          currentFriendUidsProvider.overrideWith((ref) => ref.watch(_seenProvider)),
+          audienceReconcileProvider.overrideWith(
+            (ref) => (seen) async => handed.add(seen),
+          ),
+        ],
+      ));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(handed, isEmpty, reason: 'the friendships have not answered yet');
+
+      final container = ProviderScope.containerOf(tester.element(find.byType(BootGate)));
+      container.read(_seenProvider.notifier).set({'a'});
+      await tester.pump();
+      expect(handed, [{'a'}]);
+
+      container.read(_seenProvider.notifier).set({'a', 'b'});
+      await tester.pump();
+      expect(handed, [{'a'}, {'a', 'b'}]);
+    });
+
     testWidgets('after boot, the hero photo is already in the image cache', (
       tester,
     ) async {
@@ -155,6 +189,14 @@ void main() {
       );
     });
   });
+}
+
+final _seenProvider = NotifierProvider<_Seen, Set<String>?>(_Seen.new);
+
+class _Seen extends Notifier<Set<String>?> {
+  @override
+  Set<String>? build() => null;
+  void set(Set<String> v) => state = v;
 }
 
 /// A photo store that answers by source and counts each.

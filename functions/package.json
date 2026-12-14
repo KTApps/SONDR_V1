@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "node --test --test-concurrency=1 test/push.test.mjs test/safety.test.mjs"
+    "test": "node --test --test-concurrency=1 test/push.test.mjs test/safety.test.mjs test/tokens.test.mjs"
   },
   "dependencies": {
     "firebase-admin": "13.10.0",

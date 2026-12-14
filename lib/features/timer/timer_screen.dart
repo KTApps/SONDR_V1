@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../shared/sideways_drag.dart';
 
 import '../../core/backend.dart';
 import '../../core/debug_tools.dart';
@@ -61,6 +62,9 @@ class _TimerScreenState extends ConsumerState<TimerScreen>
     with WidgetsBindingObserver {
   /// One "Still going?" at a time, and never a second behind the first.
   bool _asking = false;
+
+  /// A Stop is being carried out; another is ignored until it is done.
+  bool _stopInFlight = false;
 
   StreamSubscription<String>? _taps;
 
@@ -177,19 +181,7 @@ class _TimerScreenState extends ConsumerState<TimerScreen>
     final outcome = await _stop(ref, endedAt: endedAt);
     if (outcome == null || !context.mounted) return;
     if (outcome.reachedMilestone && outcome.taskId != null) {
-      unawaited(
-        autoComposeCollage(ref, outcome.taskId!, outcome.milestoneHours!),
-      );
-      await showMilestoneCelebration(
-        context,
-        taskId: outcome.taskId!,
-        taskName: outcome.taskName ?? 'task',
-        milestoneHours: outcome.milestoneHours!,
-        totalHours: outcome.totalHours,
-        sessionSeconds: outcome.loggedSeconds,
-        cumulativeSeconds: outcome.totalSeconds,
-        isFirst: outcome.isFirstMilestone,
-      );
+      await _celebrate(context, ref, outcome);
       return;
     }
     _say(
@@ -343,7 +335,10 @@ class _TimerScreenState extends ConsumerState<TimerScreen>
                 // a thumb's width so the smallest text size is still
                 // reachable; it comes nowhere near the inner ring's band,
                 // which keeps Habits.
-                center: GestureDetector(
+                //
+                // Its sideways swipe is its own, never a tab swipe — in a
+                // paused session too, when the handler below is away.
+                center: OwnsSidewaysDrag(child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   // A session's figure has no window to change.
                   onTap: tasks.isEmpty || timer.isActive
@@ -371,7 +366,7 @@ class _TimerScreenState extends ConsumerState<TimerScreen>
                       now: now,
                     ),
                   ),
-                ),
+                )),
               ),
             ),
           ),
@@ -463,7 +458,14 @@ class _TimerScreenState extends ConsumerState<TimerScreen>
   /// Null when the session's task could not be looked up — no task list to
   /// be had. The session is still there, exactly as it was, so the answer
   /// is to try again; the alternative was to throw it away uncredited.
+  ///
+  /// Null, too, for a Stop that arrives while one is already being carried
+  /// out — a double tap, or the button and the Lock Screen card together.
+  /// There is one session, so there is one stop flow: no second camera, no
+  /// second celebration, and no notice either.
   Future<StopOutcome?> _stop(WidgetRef ref, {DateTime? endedAt}) async {
+    if (_stopInFlight) return null;
+    _stopInFlight = true;
     try {
       return await ref
           .read(timerControllerProvider.notifier)
@@ -472,6 +474,39 @@ class _TimerScreenState extends ConsumerState<TimerScreen>
       debugPrint('SONDR stop error: ${e.runtimeType}');
       _say("Couldn't stop your session. Try again.");
       return null;
+    } finally {
+      _stopInFlight = false;
+    }
+  }
+
+  /// The celebration for every milestone the session crossed, one after
+  /// another, lowest first — each with its own collage, exactly as a
+  /// session that crossed only that one would have had.
+  ///
+  /// Auto-composing the collage is a gift, zero user action. Fired
+  /// unawaited so it never delays the celebration; the repo guards against
+  /// clobbering a user-edited collage. The celebration drives the whole
+  /// share journey internally — camera capture, share-post picker, caption,
+  /// create — so there is no separate capture screen after it.
+  Future<void> _celebrate(
+    BuildContext context,
+    WidgetRef ref,
+    StopOutcome outcome,
+  ) async {
+    final taskId = outcome.taskId;
+    for (final hours in outcome.milestones) {
+      if (!context.mounted) return;
+      if (taskId != null) unawaited(autoComposeCollage(ref, taskId, hours));
+      await showMilestoneCelebration(
+        context,
+        taskId: taskId ?? '',
+        taskName: outcome.taskName ?? 'task',
+        milestoneHours: hours,
+        totalHours: outcome.totalHours,
+        sessionSeconds: outcome.loggedSeconds,
+        cumulativeSeconds: outcome.totalSeconds,
+        isFirst: outcome.isFirstMilestone && hours == outcome.milestones.first,
+      );
     }
   }
 
@@ -483,6 +518,16 @@ class _TimerScreenState extends ConsumerState<TimerScreen>
     // whole-hour figure has not moved.
     unawaited(ref.read(publishPublicProfileProvider)());
     if (!context.mounted || outcome.loggedSeconds <= 0) return;
+
+    // Crossing a 20-hour boundary takes over with the celebration moment,
+    // on EVERY crossing (flat bands, no ladder). Asked BEFORE the
+    // under-a-minute exit below: the last forty seconds to twenty hours
+    // cross the boundary as surely as the last forty minutes, and used to
+    // get a "Logged 0m" notice in place of the milestone.
+    if (outcome.reachedMilestone) {
+      await _celebrate(context, ref, outcome);
+      return;
+    }
 
     // Under a minute is not a session worth photographing. The time is
     // logged either way; the camera is what is skipped. See
@@ -497,35 +542,6 @@ class _TimerScreenState extends ConsumerState<TimerScreen>
     // Offer the optional end-of-session photo only when a task was actually
     // credited — a photo must never exist without a task to attach to.
     final creditedTaskId = outcome.taskId;
-
-    // Crossing a 20-hour boundary takes over with the celebration moment first;
-    // the capture screen follows once it's dismissed (uninterrupted peak, then
-    // the same capture flow as an ordinary stop).
-    if (outcome.reachedMilestone) {
-      // Auto-compose this milestone's collage — a gift, zero user action. Fired
-      // unawaited so it never delays the celebration; the repo guards against
-      // clobbering a user-edited collage.
-      if (creditedTaskId != null) {
-        unawaited(
-          autoComposeCollage(ref, creditedTaskId, outcome.milestoneHours!),
-        );
-      }
-      // Share fires on EVERY 20h crossing now (flat bands, no ladder). The
-      // celebration drives the whole share journey internally — camera capture,
-      // share-post picker, caption, create — so there's no separate capture
-      // screen after it.
-      await showMilestoneCelebration(
-        context,
-        taskId: creditedTaskId ?? '',
-        taskName: outcome.taskName ?? 'task',
-        milestoneHours: outcome.milestoneHours!,
-        totalHours: outcome.totalHours,
-        sessionSeconds: outcome.loggedSeconds,
-        cumulativeSeconds: outcome.totalSeconds,
-        isFirst: outcome.isFirstMilestone,
-      );
-      return;
-    }
 
     // A guest whose lifetime tracked time just passed 1 hour gets nudged to
     // create an account once the capture flow finishes.

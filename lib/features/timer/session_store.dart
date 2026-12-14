@@ -96,8 +96,11 @@ class PrefsSessionStore implements SessionStore {
   ///   "pausedMs":    0,              // ms spent paused before the current pause
   ///   "pausedAt":    1760000600000,  // ms since epoch; present only while paused
   ///   "taskId":      "abc123",       // absent when the session has no task
-  ///   "confirmedMs": 10800000        // elapsed reading last confirmed by
+  ///   "confirmedMs": 10800000,       // elapsed reading last confirmed by
   ///                                  // "Still going?"; absent until confirmed once
+  ///   "pauses":      [[1760000600000, 1760000900000]]
+  ///                                  // each finished pause, [fromMs, toMs];
+  ///                                  // absent until the first resume
   /// }
   /// ```
   ///

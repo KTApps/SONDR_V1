@@ -23,6 +23,10 @@ class FinalLookOutcome {
   final FinalLookOutcomeKind kind;
 }
 
+/// What the final look says in place of Share for a milestone that is
+/// already a post.
+const String kAlreadySharedCopy = 'Already shared';
+
 /// The caption field's key, as the scaffold names it.
 const Key kFinalLookCaptionKey = kShareReviewCaptionKey;
 
@@ -34,6 +38,7 @@ class MilestoneFinalLookScreen extends StatelessWidget {
     required this.taskName,
     required this.handle,
     this.share = ShareState.allowed,
+    this.alreadyShared = false,
     this.segments = const [],
     this.unit,
     this.onKeep,
@@ -51,6 +56,10 @@ class MilestoneFinalLookScreen extends StatelessWidget {
 
   /// Whether Share is offered, and what to say when it is not.
   final ShareState share;
+
+  /// The milestone is shared already, or being shared right now: it is
+  /// one post, and is not posted again. Said where Share would be.
+  final bool alreadyShared;
 
   /// The band's story, so the photo pages say their sessions as the
   /// posted card will.
@@ -91,7 +100,11 @@ class MilestoneFinalLookScreen extends StatelessWidget {
         ),
       ),
       card: (caption) => MilestoneCard(post: _preview(caption), preview: true),
-      lockedCopy: share.canShare ? null : share.lockedCopy,
+      lockedCopy: !share.canShare
+          ? share.lockedCopy
+          : alreadyShared
+              ? kAlreadySharedCopy
+              : null,
       onShare: onShare,
       onKeep: onKeep,
       onFinished: (result) => Navigator.of(context).pop(

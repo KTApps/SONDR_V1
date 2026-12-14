@@ -87,6 +87,24 @@ FriendException? addFriendRefusal({
   return null;
 }
 
+/// What to say when a request found the pair already there — or null when
+/// there is nothing to say, because the request is this user's own and is
+/// standing: that is "Request sent", the same as if it had just been.
+///
+/// Pure. Two people who ask each other at the same moment both mean yes;
+/// neither should be shown an error about a person who does not exist.
+FriendException? requestOutcome({
+  required String myUid,
+  required String handle,
+  required Friendship existing,
+}) {
+  if (existing.isOutgoing(myUid)) return null;
+  final named = handle.isEmpty ? '' : ' with @$handle';
+  return FriendException(existing.isAccepted
+      ? "You're already friends$named."
+      : 'There’s already a pending request$named.');
+}
+
 /// The one wording a refusal that must not disclose anything takes. Named
 /// where the page knows a handle, because that is what search says and the
 /// two must not be told apart.
@@ -103,8 +121,10 @@ class FriendsRepository {
     required this.uid,
     ContentPruner? pruner,
     AudienceWidener? widener,
+    FriendSetStore? friendSets,
     NotificationsWriter? notifier,
   }) : notifier = notifier ?? FirestoreNotificationsWriter(db: db, uid: uid),
+       friendSets = friendSets ?? PrefsFriendSetStore(),
        pruner =
            pruner ??
            ContentPruner(
@@ -118,7 +138,15 @@ class FriendsRepository {
           uid: uid,
           audiences: FirestoreWidenableAudiences(db: db, uid: uid),
           blocked: _blockedByMe,
+          former: () => this.friendSets.former(uid),
         );
+    reconciler = AudienceReconciler(
+      uid: uid,
+      store: this.friendSets,
+      confirmed: confirmedFriendUids,
+      widener: this.widener,
+      pruner: this.pruner,
+    );
   }
 
   final FirebaseFirestore db;
@@ -129,6 +157,26 @@ class FriendsRepository {
 
   /// Lets a new friend into audiences this user already wrote.
   late final AudienceWidener widener;
+
+  /// The friend list the audiences were last brought into line with.
+  final FriendSetStore friendSets;
+
+  /// Lets in who arrived and takes out who left, when the list changes.
+  late final AudienceReconciler reconciler;
+
+  /// My accepted friends as the SERVER has them — never the cache, which
+  /// offline can be empty or old. Throws when the server cannot be reached.
+  Future<Set<String>> confirmedFriendUids() async {
+    final snap = await _friendships
+        .where('users', arrayContains: uid)
+        .get(const GetOptions(source: Source.server));
+    return {
+      for (final d in snap.docs)
+        if (d.data()['status'] == 'accepted')
+          for (final u in (d.data()['users'] as List? ?? const []))
+            if (u != uid) '$u',
+    };
+  }
 
   /// Puts a notice beside a request, an acceptance, an invite.
   final NotificationsWriter notifier;
@@ -355,15 +403,23 @@ class FriendsRepository {
         .where((d) => (d.data()['users'] as List?)?.contains(targetUid) ?? false)
         .firstOrNull;
 
+    final existing = existingDoc == null
+        ? null
+        : Friendship.fromMap(existingDoc.id, existingDoc.data());
+    final blockedByMe = await _blockedByMe();
+    // Asked already: the request stands, which is what was wanted.
+    if (existing != null &&
+        existing.isOutgoing(uid) &&
+        !blockedByMe.contains(targetUid)) {
+      return;
+    }
     final refusal = addFriendRefusal(
       myUid: uid,
       targetUid: targetUid,
       myHandle: me.username,
       handle: handle,
-      blockedByMe: await _blockedByMe(),
-      existing: existingDoc == null
-          ? null
-          : Friendship.fromMap(existingDoc.id, existingDoc.data()),
+      blockedByMe: blockedByMe,
+      existing: existing,
     );
     if (refusal != null) throw refusal;
 
@@ -382,13 +438,39 @@ class FriendsRepository {
       );
       await batch.commit();
     } on FirebaseException catch (e) {
-      // For a well-formed request the create rule's only conditional
-      // refusal is blockedEitherWay() — they blocked us. The same wording
-      // as "no one found", so the block stays invisible.
-      if (e.code == 'permission-denied') {
+      if (e.code != 'permission-denied') rethrow;
+      // Refused. Either they blocked us, or the pair appeared between the
+      // look above and this write — the two of them asked each other at
+      // the same moment, and theirs landed first. That one used to be
+      // told "No one found", about somebody whose request was sitting in
+      // their list. So look again, and say what is actually there.
+      final landed = await _pairWith(targetUid);
+      if (landed == null) {
+        // Nothing there: blockedEitherWay(). The same wording as "no one
+        // found", so the block stays invisible.
         throw FriendException(addFriendUnavailable(handle));
       }
-      rethrow;
+      final outcome = requestOutcome(
+        myUid: uid,
+        handle: handle,
+        existing: landed,
+      );
+      if (outcome != null) throw outcome;
+    }
+  }
+
+  /// The friendship with [otherUid] as it stands, or null — by the query
+  /// the stream runs, never a get() of the pair, which is refused where
+  /// there is none. Null too when it cannot be read at all.
+  Future<Friendship?> _pairWith(String otherUid) async {
+    try {
+      final mine = await _friendships.where('users', arrayContains: uid).get();
+      final d = mine.docs
+          .where((d) => (d.data()['users'] as List?)?.contains(otherUid) ?? false)
+          .firstOrNull;
+      return d == null ? null : Friendship.fromMap(d.id, d.data());
+    } catch (_) {
+      return null;
     }
   }
 

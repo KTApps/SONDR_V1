@@ -114,10 +114,14 @@ List<WorkMilestone> workMilestones({
       final collage = collages
           .where((c) => c.taskId == task.id && c.milestoneHours == hours)
           .firstOrNull;
-      final photos = collage == null
+      // A record with no photos — a milestone with none, composed or
+      // shared — is kept for what it says of the share, and shows and
+      // dates nothing: the stretch itself does, as with no record.
+      final shown = collage == null || collage.photoIds.isEmpty ? null : collage;
+      final photos = shown == null
           ? band
           : withCrossingPhotos(
-              [for (final id in collage.photoIds) ?byId[id]],
+              [for (final id in shown.photoIds) ?byId[id]],
               band,
               hours,
             );
@@ -127,7 +131,7 @@ List<WorkMilestone> workMilestones({
           .fold<DateTime?>(null, (a, b) => a == null || b.isBefore(a) ? b : a);
       final day = milestoneReachedDay(task, hours);
       final at = crossing ??
-          collage?.createdAt ??
+          shown?.createdAt ??
           (day == null ? null : DateTime(day.year, day.month, day.day, 23, 59, 59));
       if (at == null) continue;
       out.add(WorkMilestone(
@@ -265,7 +269,9 @@ final workDataProvider = FutureProvider<WorkData>((ref) async {
   final photos = photosRepo == null
       ? const <Photo>[]
       : await photosRepo.allPhotosFrom();
-  final collages = await ref.watch(collagesListProvider.future);
+  // Every record, the ones with no photos too: a milestone with no
+  // photos, shared, is still shared.
+  final collages = await ref.watch(collageRecordsProvider.future);
   Map<String, Post>? posts;
   try {
     final mine = await ref.watch(postsRepositoryProvider)?.myPosts();

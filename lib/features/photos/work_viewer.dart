@@ -7,6 +7,7 @@ import '../../shared/back_chevron.dart';
 import '../../shared/blur_sheet.dart' show kBlurExitTop;
 import '../../shared/hold_to_delete.dart';
 import '../../shared/sondr_action.dart';
+import '../feed/firebase_share_backend.dart' show sharingMilestonesProvider;
 import '../feed/models/comment.dart';
 import '../feed/models/post.dart';
 import '../feed/story_builder.dart' show bandSecondsAfter;
@@ -255,6 +256,9 @@ class WorkMilestoneViewer extends ConsumerWidget {
     final m = data?.milestones.where((x) => x.key == milestone.key).firstOrNull ??
         milestone;
     final share = milestoneShare(m, data?.posts);
+    // A share of it in hand: not offered again until that ends with no
+    // post, and no longer "only you" — it is on its way to friends.
+    final sharing = ref.watch(sharingMilestonesProvider).contains(m.key);
     final posts = data?.posts;
     final Post? post = share == WorkShare.linked && posts != null ? posts[m.collage!.postId] : null;
     return _ViewerFrame(
@@ -277,7 +281,7 @@ class WorkMilestoneViewer extends ConsumerWidget {
         under: switch (share) {
           WorkShare.linked => _Comments(postId: m.collage!.postId!),
           WorkShare.unlinked => null,
-          WorkShare.none => const _OnlyYou(),
+          WorkShare.none => sharing ? null : const _OnlyYou(),
         },
       ),
       actions: [
@@ -287,7 +291,7 @@ class WorkMilestoneViewer extends ConsumerWidget {
             label: kSeeThePhotos,
             onPressed: () => showWorkPhotos(context, photos: m.photos, index: 0),
           ),
-        if (share == WorkShare.none)
+        if (share == WorkShare.none && !sharing)
           SondrAction(
             label: 'Share',
             onPressed: () async {
@@ -297,6 +301,7 @@ class WorkMilestoneViewer extends ConsumerWidget {
                 task: m.task,
                 milestoneHours: m.hours,
                 bandPhotos: m.photos,
+                reachedAt: m.at,
               );
               if (shared && context.mounted) invalidatePhotoViews(ref);
             },

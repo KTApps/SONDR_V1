@@ -62,6 +62,30 @@ final class SessionMutationTests: XCTestCase {
     XCTAssertEqual(ms(back?["pausedMs"]), 25 * 60 * 1000)
   }
 
+  func testResumeWritesDownWhenThePauseWas() {
+    let paused = running(["pausedAt": 1_760_001_800_000])  // paused at +30m
+    let back = SessionMutation.resume(paused, at: t0.addingTimeInterval(50 * 60))!
+
+    let spans = back["pauses"] as? [[NSNumber]]
+    XCTAssertEqual(spans?.count, 1)
+    XCTAssertEqual(spans?.first?.map(\.int64Value), [1_760_001_800_000, 1_760_003_000_000])
+
+    // A second pause goes on the end; the first is left as it was.
+    let again = SessionMutation.pause(back, at: t0.addingTimeInterval(hour))!
+    let twice = SessionMutation.resume(again, at: t0.addingTimeInterval(hour + 60))!
+    let both = twice["pauses"] as? [[NSNumber]]
+    XCTAssertEqual(both?.count, 2)
+    XCTAssertEqual(both?.first?.map(\.int64Value), [1_760_001_800_000, 1_760_003_000_000])
+    XCTAssertEqual(both?.last?.map(\.int64Value), [1_760_003_600_000, 1_760_003_660_000])
+  }
+
+  func testAPauseOfNoLengthIsNotWrittenDown() {
+    let paused = running(["pausedAt": 1_760_003_600_000])
+    let back = SessionMutation.resume(paused, at: t0)!  // "now" is an hour earlier
+
+    XCTAssertNil(back["pauses"])
+  }
+
   func testResumingARunningSessionDoesNothing() {
     XCTAssertNil(SessionMutation.resume(running(), at: t0.addingTimeInterval(hour)))
   }

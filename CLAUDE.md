@@ -65,7 +65,9 @@ The running timer appears on the Lock Screen and in the Dynamic Island.
 - **`sondr.session` in App Group `group.com.tanakabere.sondr`** is the only
   thing the two processes share. One JSON object: `startedAt`, `pausedMs`,
   optional `pausedAt`, `taskId`, `taskName`, `taskSecondsBefore`,
-  `confirmedMs`. Elapsed is always derived, never stored. Dart writes it in
+  `confirmedMs`, optional `pauses` (each finished pause as `[fromMs, toMs]`,
+  appended by whichever side resumes — "Set end time" needs to know when
+  the paused time was). Elapsed is always derived, never stored. Dart writes it in
   [session_store.dart](lib/features/timer/session_store.dart); Swift reads
   and writes the same bytes in `SessionSnapshot.swift` and
   `SessionMutation.swift`. **Both sides are checked against the same

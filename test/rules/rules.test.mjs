@@ -7,7 +7,7 @@ import {
   assertSucceeds,
 } from '@firebase/rules-unit-testing';
 import {
-  FieldPath, Timestamp, arrayRemove, arrayUnion, collection, collectionGroup, deleteDoc, doc, getDoc, getDocs,
+  FieldPath, Timestamp, arrayRemove, arrayUnion, collection, collectionGroup, deleteDoc, doc, documentId, getDoc, getDocs,
   deleteField, increment, limit, orderBy, query, runTransaction, serverTimestamp, setDoc, updateDoc, where,
   writeBatch,
 } from 'firebase/firestore';
@@ -3409,5 +3409,384 @@ describe('a notice lands only with its event', () => {
     b.set(doc(db, 'posts/m20'), { authorUid: A, type: 'milestone', audience: [A, ...friends], createdAt: serverTimestamp() });
     for (const f of friends) b.set(note(db, f, 'm20'), n('milestone', { postId: 'm20', taskName: 'Golf', hours: 20 }));
     await assertFails(b.commit());
+  });
+});
+
+/** [list] in runs of [n] — how the app sends anything the rules count. */
+function chunksOf(list, n) {
+  const out = [];
+  for (let i = 0; i < list.length; i += n) out.push(list.slice(i, i + n));
+  return out;
+}
+
+describe('comments follow their post, 19 to a write — AudienceWidener', () => {
+  /**
+   * Audit of build 117, #21. Setting a comment to its post's audience makes
+   * the rules read that post, and one write may read 20 documents. The app
+   * sent every comment in one batch, so anybody with 21 comments to update
+   * was refused whole — on every launch, silently. And one post the
+   * commenter could no longer read threw before a single write went out.
+   * These are the reads and writes AudienceWidener makes now.
+   */
+  const N = 45;
+
+  beforeEach(async () => {
+    await env.clearFirestore();
+    await seed(async (db) => {
+      for (let i = 0; i < N; i++) {
+        // A's posts, which have since let C in; B's comments have not followed.
+        await setDoc(doc(db, `posts/p${i}`), {
+          authorUid: A, type: 'session', audience: [A, B, C], commentCount: 1, createdAt: i,
+        });
+        await setDoc(doc(db, `posts/p${i}/comments/c`), {
+          authorUid: B, text: 'x', audience: [A, B],
+        });
+      }
+    });
+  });
+
+  /** FirestoreWidenableAudiences.myComments + audienceOf, as B. */
+  async function followable(db) {
+    const mine = await assertSucceeds(getDocs(query(
+      collectionGroup(db, 'comments'), where('authorUid', '==', B),
+    )));
+    const updates = [];
+    for (const d of mine.docs) {
+      const post = await getDoc(d.ref.parent.parent);
+      updates.push([d.ref.path, post.data().audience]);
+    }
+    return updates;
+  }
+
+  it('the old way — 21 in one batch — is refused whole', async () => {
+    const db = as(B);
+    const b = writeBatch(db);
+    for (let i = 0; i < 21; i++) b.update(doc(db, `posts/p${i}/comments/c`), { audience: [A, B, C] });
+    await assertFails(b.commit());
+  });
+
+  it('19 at a time, all 45 land, and the late arrival reads them', async () => {
+    const db = as(B);
+    const updates = await followable(db);
+    assert.equal(updates.length, N);
+    for (const chunk of chunksOf(updates, 19)) {
+      const b = writeBatch(db);
+      for (const [path, audience] of chunk) b.update(doc(db, path), { audience });
+      await assertSucceeds(b.commit());
+    }
+    const seen = await assertSucceeds(getDocs(query(
+      collection(as(C), `posts/p${N - 1}/comments`), where('audience', 'array-contains', C),
+    )));
+    assert.equal(seen.size, 1);
+  });
+
+  it('a post its author took me out of cannot be read — and its neighbours still land', async () => {
+    // A unfriended B and pruned: B is out of p1, and can no longer read it.
+    await seed(async (db) => {
+      await updateDoc(doc(db, 'posts/p1'), { audience: [A, C] });
+    });
+    const db = as(B);
+    await assertFails(getDoc(doc(db, 'posts/p1')));
+    const b = writeBatch(db);
+    for (const i of [0, 2, 3]) b.update(doc(db, `posts/p${i}/comments/c`), { audience: [A, B, C] });
+    await assertSucceeds(b.commit());
+  });
+
+  it('one comment the rules refuse takes its batch with it; one at a time, only itself', async () => {
+    // p1 changed between the read and the write: [A, B, C] is no longer it.
+    await seed(async (db) => {
+      await updateDoc(doc(db, 'posts/p1'), { audience: [A, B] });
+    });
+    const db = as(B);
+    const b = writeBatch(db);
+    for (const i of [0, 1, 2]) b.update(doc(db, `posts/p${i}/comments/c`), { audience: [A, B, C] });
+    await assertFails(b.commit());
+    await assertSucceeds(updateDoc(doc(db, 'posts/p0/comments/c'), { audience: [A, B, C] }));
+    await assertFails(updateDoc(doc(db, 'posts/p1/comments/c'), { audience: [A, B, C] }));
+    await assertSucceeds(updateDoc(doc(db, 'posts/p2/comments/c'), { audience: [A, B, C] }));
+  });
+
+  it('posts are not held to 19: one new friend into all 45 reads one friendship', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'friendships/' + pairId(A, D)), {
+        users: [A, D].sort(), requestedBy: A, status: 'accepted',
+      });
+    });
+    const db = as(A);
+    const b = writeBatch(db);
+    for (let i = 0; i < N; i++) b.update(doc(db, `posts/p${i}`), { audience: arrayUnion(D) });
+    await assertSucceeds(b.commit());
+  });
+});
+
+describe('the one who was unfriended prunes too — AudienceReconciler on a lost friend', () => {
+  /**
+   * Audit of build 117, #22. A unfriends B: A's client pruned B out of A's
+   * posts, and nothing ever took A out of B's — so the one who walked away
+   * kept reading the other's old posts. B's client now sees its friend list
+   * has lost A (at launch, from the list it saved, or live) and prunes its
+   * own. Every read and write here is B's own; no rule had to change.
+   */
+  const M = 30;
+
+  before(async () => {
+    await env.clearFirestore();
+    await seed(async (db) => {
+      for (const [x, y] of [[A, B], [B, C], [A, C]]) {
+        await setDoc(doc(db, 'friendships/' + pairId(x, y)), {
+          users: [x, y].sort(), requestedBy: x, status: 'accepted',
+        });
+        await setDoc(doc(db, `publicProfiles/${x}/friends/${y}`), { since: 1 });
+        await setDoc(doc(db, `publicProfiles/${y}/friends/${x}`), { since: 1 });
+      }
+      await setDoc(doc(db, 'posts/aPost'), {
+        authorUid: A, type: 'session', audience: [A, B, C], createdAt: 1, commentCount: 1,
+      });
+      await setDoc(doc(db, 'posts/aPost/comments/bc'), { authorUid: B, text: 'b', audience: [A, B, C] });
+      await setDoc(doc(db, 'posts/bPost'), {
+        authorUid: B, type: 'session', audience: [B, A, C], createdAt: 2, commentCount: 0,
+      });
+      // B's comments under C's posts — a mutual friend, whose posts still reach A.
+      for (let i = 0; i < M; i++) {
+        await setDoc(doc(db, `posts/c${i}`), {
+          authorUid: C, type: 'session', audience: [C, A, B], createdAt: 10 + i, commentCount: 1,
+        });
+        await setDoc(doc(db, `posts/c${i}/comments/bc`), { authorUid: B, text: 'b', audience: [C, A, B] });
+      }
+    });
+  });
+
+  const postsOfBAsSeenBy = (uid) => getDocs(query(
+    collection(as(uid), 'posts'),
+    where('authorUid', '==', B), where('audience', 'array-contains', uid), orderBy('createdAt', 'desc'),
+  ));
+
+  it('A unfriends B and prunes its own — FriendsRepository.remove + ContentPruner', async () => {
+    const db = as(A);
+    const b = writeBatch(db);
+    b.delete(doc(db, 'friendships/' + pairId(A, B)));
+    b.delete(doc(db, `publicProfiles/${A}/friends/${B}`));
+    b.delete(doc(db, `publicProfiles/${B}/friends/${A}`));
+    await assertSucceeds(b.commit());
+    await assertSucceeds(updateDoc(doc(db, 'posts/aPost'), { audience: arrayRemove(B) }));
+  });
+
+  it('the hole: until B\'s client acts, A still reads B\'s post', async () => {
+    await assertSucceeds(getDoc(doc(as(A), 'posts/bPost')));
+    assert.equal((await assertSucceeds(postsOfBAsSeenBy(A))).size, 1);
+  });
+
+  it('B\'s client confirms its friend list with the server, finds its own, and takes A out', async () => {
+    const db = as(B);
+    // FriendsRepository.confirmedFriendUids.
+    const mine = await assertSucceeds(getDocs(query(
+      collection(db, 'friendships'), where('users', 'array-contains', B),
+    )));
+    const friends = mine.docs.filter((d) => d.data().status === 'accepted')
+      .flatMap((d) => d.data().users).filter((u) => u !== B);
+    assert.deepEqual(friends, [C], 'A is gone from the list: the loss');
+
+    // FirestoreAudiences.mine().
+    const posts = await assertSucceeds(getDocs(query(
+      collection(db, 'posts'),
+      where('authorUid', '==', B), where('audience', 'array-contains', B), orderBy('createdAt', 'desc'),
+    )));
+    const comments = await assertSucceeds(getDocs(query(
+      collectionGroup(db, 'comments'), where('authorUid', '==', B),
+    )));
+    const paths = [...posts.docs, ...comments.docs].map((d) => d.ref.path);
+    // 1 post, the comment under A's post (which B can no longer read), and
+    // 30 comments under 30 different posts.
+    assert.equal(paths.length, 1 + 1 + M);
+
+    // FirestoreAudiences.removeFrom: ONE batch. Narrowing reads no other
+    // document, so the 20-document limit does not come into it.
+    const b = writeBatch(db);
+    for (const path of paths) b.update(doc(db, path), { audience: arrayRemove(A) });
+    await assertSucceeds(b.commit());
+  });
+
+  it('after: A gets a shorter list, not an error — and cannot get the post by name', async () => {
+    assert.equal((await assertSucceeds(postsOfBAsSeenBy(A))).size, 0);
+    await assertFails(getDoc(doc(as(A), 'posts/bPost')));
+  });
+
+  it('C, still a friend, lost nothing', async () => {
+    assert.equal((await assertSucceeds(postsOfBAsSeenBy(C))).size, 1);
+  });
+
+  it('A no longer reads B\'s comments under a mutual friend\'s post — fewer rows, no error', async () => {
+    const seen = await assertSucceeds(getDocs(query(
+      collection(as(A), 'posts/c0/comments'), where('audience', 'array-contains', A),
+    )));
+    assert.equal(seen.size, 0);
+    const stillC = await assertSucceeds(getDocs(query(
+      collection(as(C), 'posts/c0/comments'), where('audience', 'array-contains', C),
+    )));
+    assert.equal(stillC.size, 1);
+  });
+
+  it('run again, it is allowed and changes nothing', async () => {
+    const db = as(B);
+    const b = writeBatch(db);
+    b.update(doc(db, 'posts/bPost'), { audience: arrayRemove(A) });
+    b.update(doc(db, 'posts/c0/comments/bc'), { audience: arrayRemove(A) });
+    await assertSucceeds(b.commit());
+    assert.deepEqual((await getDoc(doc(db, 'posts/bPost'))).data().audience, [B, C]);
+  });
+
+  it('but nobody prunes somebody else\'s post', async () => {
+    await assertFails(updateDoc(doc(as(B), 'posts/c0'), { audience: arrayRemove(A) }));
+  });
+});
+
+describe('the friend list repairs itself, 19 pairs to a write — reconcileFriendMirror', () => {
+  /**
+   * Audit of build 117. Each missing pair makes the rules read its
+   * friendship; 21 in one batch were refused whole, on every launch, so an
+   * account with that many to repair never repaired any.
+   */
+  const friends = Array.from({ length: 45 }, (_, i) => 'uid_m' + String(i).padStart(2, '0'));
+
+  function mirrorBatch(db, others) {
+    const b = writeBatch(db);
+    for (const f of others) {
+      b.set(doc(db, `publicProfiles/${A}/friends/${f}`), { since: serverTimestamp() });
+      b.set(doc(db, `publicProfiles/${f}/friends/${A}`), { since: serverTimestamp() });
+    }
+    return b.commit();
+  }
+
+  before(async () => {
+    await env.clearFirestore();
+    await seed(async (db) => {
+      for (const f of friends) {
+        await setDoc(doc(db, 'friendships/' + pairId(A, f)), {
+          users: [A, f].sort(), requestedBy: A, status: 'accepted',
+        });
+      }
+    });
+  });
+
+  it('the old way — 21 pairs in one batch — is refused whole', async () => {
+    await assertFails(mirrorBatch(as(A), friends.slice(0, 21)));
+  });
+
+  it('19 pairs at a time, all 45 land', async () => {
+    const db = as(A);
+    for (const chunk of chunksOf(friends, 19)) await assertSucceeds(mirrorBatch(db, chunk));
+    const mine = await assertSucceeds(getDocs(collection(db, `publicProfiles/${A}/friends`)));
+    assert.equal(mine.size, 45);
+  });
+
+  it('a chunk written twice is allowed', async () => {
+    await assertSucceeds(mirrorBatch(as(A), friends.slice(0, 19)));
+  });
+
+  it('a chunk holding one pair that is no longer friends is refused; the next chunk is not', async () => {
+    await seed(async (db) => { await deleteDoc(doc(db, 'friendships/' + pairId(A, friends[0]))); });
+    const db = as(A);
+    await assertFails(mirrorBatch(db, friends.slice(0, 19)));
+    await assertSucceeds(mirrorBatch(db, friends.slice(19, 38)));
+  });
+});
+
+describe('two people ask each other at once — FriendsRepository.sendRequestTo', () => {
+  /**
+   * The second request to arrive is an update of the first, which the
+   * rules refuse. The app used to read that refusal as a block and say
+   * "No one found". It now looks again, with the query below, and says
+   * what is there.
+   */
+  const request = (from, to) => ({
+    users: [from, to].sort(), requestedBy: from, status: 'pending',
+    profiles: { [from]: { username: 'x', displayName: 'X' }, [to]: { username: 'y' } },
+    createdAt: serverTimestamp(),
+  });
+
+  before(async () => { await env.clearFirestore(); });
+
+  it('the first lands', async () => {
+    await assertSucceeds(setDoc(doc(as(A), 'friendships/' + pairId(A, D)), request(A, D)));
+  });
+
+  it('the second, the other way, is refused', async () => {
+    await assertFails(setDoc(doc(as(D), 'friendships/' + pairId(A, D)), request(D, A)));
+  });
+
+  it('and the look that explains it is allowed, and finds the first', async () => {
+    const mine = await assertSucceeds(getDocs(query(
+      collection(as(D), 'friendships'), where('users', 'array-contains', D),
+    )));
+    const found = mine.docs.find((d) => d.data().users.includes(A));
+    assert.equal(found.data().status, 'pending');
+    assert.equal(found.data().requestedBy, A);
+  });
+
+  it('a block, by contrast, leaves nothing to find', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'blocks/' + C + '__' + B), { blocker: C, blocked: B });
+    });
+    await assertFails(setDoc(doc(as(B), 'friendships/' + pairId(B, C)), request(B, C)));
+    const mine = await assertSucceeds(getDocs(query(
+      collection(as(B), 'friendships'), where('users', 'array-contains', B),
+    )));
+    assert.equal(mine.docs.some((d) => d.data().users.includes(C)), false);
+  });
+});
+
+describe('a share makes the collage record a milestone never had — CollagesRepository.setCover', () => {
+  beforeEach(async () => { await env.clearFirestore(); });
+
+  const record = {
+    taskId: 'golf', milestoneHours: 20, photoIds: ['golf_1'], edited: false,
+    createdAt: Timestamp.fromMillis(1000), coverUrl: 'c', thumbUrl: 't', postId: 'm1',
+  };
+
+  it('the owner creates it, merged, with the cover and the post', async () => {
+    const db = as(A);
+    const ref = doc(db, 'users/' + A + '/collages/golf_20');
+    assert.equal((await assertSucceeds(getDoc(ref))).exists(), false);
+    await assertSucceeds(setDoc(ref, record, { merge: true }));
+    assert.equal((await getDoc(ref)).data().postId, 'm1');
+    // And it is in the list "Your work" reads.
+    const all = await assertSucceeds(getDocs(query(collection(db, 'users/' + A + '/collages'), orderBy('createdAt', 'desc'))));
+    assert.deepEqual(all.docs.map((d) => d.id), ['golf_20']);
+  });
+
+  it('nobody else can', async () => {
+    for (const db of [as(C), as(D), env.unauthenticatedContext().firestore()]) {
+      await assertFails(setDoc(doc(db, 'users/' + A + '/collages/golf_20'), record, { merge: true }));
+    }
+  });
+});
+
+describe('habits: the days from one on, by document id — FirestoreHabitsRepository._readDays', () => {
+  beforeEach(async () => {
+    await env.clearFirestore();
+    await seed(async (db) => {
+      for (const day of ['2026-12-11', '2026-12-12', '2026-12-13']) {
+        await setDoc(doc(db, 'users/' + A + '/habitDays/' + day), { ticks: [{ habitId: 'h', name: 'Read', done: true }] });
+      }
+    });
+  });
+
+  const recent = (db, from) => query(collection(db, 'users/' + A + '/habitDays'), where(documentId(), '>=', from));
+
+  it('the owner gets today alone, or the day just ended with it — never the history', async () => {
+    const db = as(A);
+    const today = await assertSucceeds(getDocs(recent(db, '2026-12-13')));
+    assert.deepEqual(today.docs.map((d) => d.id), ['2026-12-13']);
+    const rollover = await assertSucceeds(getDocs(recent(db, '2026-12-12')));
+    assert.deepEqual(rollover.docs.map((d) => d.id), ['2026-12-12', '2026-12-13']);
+    // A day with no record yet: nothing, not an error.
+    const none = await assertSucceeds(getDocs(recent(db, '2026-12-14')));
+    assert.equal(none.size, 0);
+  });
+
+  it('nobody else can read them', async () => {
+    for (const db of [as(C), as(D), env.unauthenticatedContext().firestore()]) {
+      await assertFails(getDocs(recent(db, '2026-12-13')));
+    }
   });
 });

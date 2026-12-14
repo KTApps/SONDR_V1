@@ -29,6 +29,7 @@ void _invalidateAll(void Function(dynamic) invalidate) {
   // Profile: the hero emblem's newest capture, and the lifetime count.
   invalidate(galleryPreviewProvider);
   // Profile's Milestones strip, and the Milestones page.
+  invalidate(collageRecordsProvider);
   invalidate(collagesListProvider);
   invalidate(collagePhotosProvider);
   invalidate(bandPhotosProvider);

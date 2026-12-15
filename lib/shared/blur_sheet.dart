@@ -268,6 +268,9 @@ class _BlurSheetState extends ConsumerState<BlurSheet> implements BlurSheetHandl
   @override
   void close() {
     if (!mounted) return;
+    // Already on its way out — Back, then an answer that arrived during the
+    // fade: a pop now would take the page underneath.
+    if (ModalRoute.of(context)?.isActive == false) return;
     if (ref.read(accountSwitchingProvider)) {
       _closeWhenSettled = true;
       return;

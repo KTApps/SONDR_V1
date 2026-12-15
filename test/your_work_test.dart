@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -119,6 +121,7 @@ void main() {
     double textScale = 1.0,
     bool viaButton = false,
     Set<String> sharing = const {},
+    WorkData Function()? live,
   }) async {
     tester.view.physicalSize = const Size(390 * 3, 844 * 3);
     tester.view.devicePixelRatio = 3;
@@ -138,7 +141,7 @@ void main() {
         overrides: [
           currentUidProvider.overrideWithValue('me'),
           tasksProvider.overrideWith(() => _StubTasks(tasks)),
-          workDataProvider.overrideWith((ref) async => d),
+          workDataProvider.overrideWith((ref) async => live?.call() ?? d),
           sharingMilestonesProvider.overrideWithValue(sharing),
           latestCommentsProvider.overrideWith((ref, id) async => id == 'p3' ? comments : const <Comment>[]),
           photoDeleterProvider.overrideWithValue(deleter),
@@ -578,6 +581,32 @@ void main() {
       expect(deleter.uncollaged.map((p) => p.id), [p1.id]);
     });
 
+    testWidgets('the page read again mid-delete, the tile already off it: the question still closes', (tester) async {
+      // The only photo: the grid that asked goes with it.
+      final photos = [c1];
+      await open(
+        tester,
+        live: () => WorkData(photos: List.of(photos), milestones: const [], posts: const {}),
+      );
+      final container = ProviderScope.containerOf(tester.element(find.byType(YourWorkScreen)));
+      final gate = Completer<void>();
+      deleter.onDelete = (p) {
+        photos.remove(p);
+        container.invalidate(workDataProvider);
+        return gate.future;
+      };
+      await tester.longPress(tile(c1));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(tile(c1), findsNothing);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(BlurSheet), findsNothing);
+      expect(find.byType(YourWorkScreen), findsOneWidget);
+      expect(find.text(kWorkEmpty), findsOneWidget);
+    });
+
     testWidgets('a failed delete keeps the question open with the line', (tester) async {
       deleter.fail = true;
       await open(tester);
@@ -655,6 +684,7 @@ class _Deleter implements PhotoDeleter {
   final List<Photo> deleted = [];
   final List<Photo> uncollaged = [];
   bool fail = false;
+  Future<void> Function(Photo)? onDelete;
   @override
   Future<int?> milestoneHoursOf(Photo photo) async => null;
   @override
@@ -662,6 +692,7 @@ class _Deleter implements PhotoDeleter {
   @override
   Future<void> deletePhoto(Photo photo) async {
     if (fail) throw StateError('offline');
+    await onDelete?.call(photo);
     deleted.add(photo);
   }
 }

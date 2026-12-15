@@ -40,7 +40,11 @@ class HoldToAsk extends StatelessWidget {
 /// "Delete", and the sheet's own "Back". [delete] does it and returns the
 /// line to show when it did not work, or null when it did — then the
 /// question closes. A failure keeps it open, the line above the answer,
-/// cleared the moment they try again.
+/// cleared the moment they try again. A second tap while it is being
+/// deleted does nothing.
+///
+/// What asked may be gone before [delete] finishes — deleting a thing takes
+/// it off the screen — so [delete] must not use that widget's `ref`.
 Future<void> askToDelete(
   BuildContext context, {
   required String title,
@@ -48,6 +52,7 @@ Future<void> askToDelete(
   required Future<String?> Function() delete,
 }) {
   String? failure;
+  var deleting = false;
   return showBlurSheet(context, (handle) {
     BlurView question() => BlurView(
       title: title,
@@ -63,9 +68,12 @@ Future<void> askToDelete(
         BlurItem(
           label: 'Delete',
           onTap: () async {
+            if (deleting) return;
+            deleting = true;
             failure = null;
             handle.show(question());
             final said = await delete();
+            deleting = false;
             if (said == null) {
               handle.close();
               return;

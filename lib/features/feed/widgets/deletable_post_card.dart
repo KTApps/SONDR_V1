@@ -58,38 +58,56 @@ class _DeletablePostCardState extends ConsumerState<DeletablePostCard> {
   /// Ask, and stay open to say so if it does not work. The line clears
   /// the moment they try again. The shared question every hold-to-delete
   /// asks: see [askToDelete].
-  Future<void> _confirmDelete() => askToDelete(
-    context,
-    title: kDeletePostTitle,
-    body: kDeletePostBody,
-    delete: _delete,
-  );
+  ///
+  /// Everything the delete needs is taken here, while the card is certainly
+  /// on screen. Firestore takes the post off the feed the moment the delete
+  /// is written, before the server has answered, so by the time there is
+  /// anything to say this card is gone and its `ref` throws — which once
+  /// left the question standing over a post that had been deleted.
+  Future<void> _confirmDelete() {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final post = widget.post;
+    final onDelete = widget.onDelete;
+    return askToDelete(
+      context,
+      title: kDeletePostTitle,
+      body: kDeletePostBody,
+      delete: () => _delete(container, post, onDelete),
+    );
+  }
 
-  /// Deletes, and returns the line to show when it did not work.
-  Future<String?> _delete() async {
-    setState(() => _busy = true);
+  /// Deletes, and returns the line to show when it did not work. Never
+  /// reads `ref` or `widget`: see [_confirmDelete].
+  Future<String?> _delete(
+    ProviderContainer container,
+    Post post,
+    Future<void> Function(Post)? onDelete,
+  ) async {
+    _setBusy(true);
     try {
-      final del =
-          widget.onDelete ??
-          (Post p) async {
-            final repo = ref.read(postsRepositoryProvider);
-            if (repo == null) throw StateError('not signed in');
-            await repo.deletePost(p);
-          };
-      await del(widget.post);
+      if (onDelete != null) {
+        await onDelete(post);
+      } else {
+        final repo = container.read(postsRepositoryProvider);
+        if (repo == null) throw StateError('not signed in');
+        await repo.deletePost(post);
+      }
       // Said on the Feed, wherever this was done from.
-      ref.read(postDeletedProvider.notifier).say();
-      // Success: the feed stream drops this post and the widget unmounts.
-      if (mounted) setState(() => _busy = false);
+      container.read(postDeletedProvider.notifier).say();
       return null;
     } catch (e) {
       debugPrint('SONDR delete post error: $e');
-      if (mounted) setState(() => _busy = false);
       final code = e is FirebaseException ? e.code : '${e.runtimeType}';
-      return ref.read(debugToolsProvider)
+      return container.read(debugToolsProvider)
           ? '$kDeleteFailed ($code)'
           : kDeleteFailed;
+    } finally {
+      _setBusy(false);
     }
+  }
+
+  void _setBusy(bool busy) {
+    if (mounted) setState(() => _busy = busy);
   }
 
   /// Whose post this is, which decides what the long-press offers.

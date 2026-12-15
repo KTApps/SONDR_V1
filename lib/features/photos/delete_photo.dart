@@ -64,9 +64,11 @@ String deletePhotoBody(Photo photo, {required int? milestoneHours}) {
 /// the photo views are told last.
 Future<void> deletePhotoEverywhere(WidgetRef ref, Photo photo) async {
   final deleter = ref.read(photoDeleterProvider);
+  // Taken now: what asked can be off the screen before the photo is gone.
+  final container = ProviderScope.containerOf(ref.context, listen: false);
   await deleter.removeFromCollages(photo);
   await deleter.deletePhoto(photo);
-  invalidatePhotoViews(ref);
+  invalidatePhotoViewsIn(container);
 }
 
 /// Ask, then delete. Returns whether the photo went: false when the prompt

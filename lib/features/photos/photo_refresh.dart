@@ -25,6 +25,11 @@ void invalidatePhotoViews(WidgetRef ref) => _invalidateAll((p) => ref.invalidate
 /// photo from behind the screens.
 void invalidatePhotoViewsWith(Ref ref) => _invalidateAll((p) => ref.invalidate(p));
 
+/// The same from the container, for a write that can outlive the widget
+/// that started it: a deleted photo's tile is gone, and its `ref` with it.
+void invalidatePhotoViewsIn(ProviderContainer container) =>
+    _invalidateAll((p) => container.invalidate(p));
+
 void _invalidateAll(void Function(dynamic) invalidate) {
   // Profile: the hero emblem's newest capture, and the lifetime count.
   invalidate(galleryPreviewProvider);

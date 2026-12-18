@@ -77,9 +77,13 @@ describe('a friendship that ends', () => {
 
     await until('ended', () => db.doc(`friendships/${PAIR}`).delete());
     const r = await record();
-    assert.deepEqual(Object.keys(r.data()).sort(), ['endedAt', 'users'], 'who and when, and nothing else');
+    assert.deepEqual(Object.keys(r.data()).sort(), ['endedAt', 'expireAt', 'users'], 'who, when and until when, and nothing else');
     assert.deepEqual(r.get('users'), [A, B]);
     assert.ok(r.get('endedAt') instanceof Timestamp);
+    // Kept ninety days, to the millisecond: what the TTL policy deletes on.
+    assert.ok(r.get('expireAt') instanceof Timestamp);
+    assert.equal(r.get('expireAt').toMillis() - r.get('endedAt').toMillis(), 90 * 24 * 60 * 60 * 1000);
+    assert.ok(Math.abs(r.get('endedAt').toMillis() - Date.now()) < 60000, 'ended now');
   });
 
   it('a request declined or cancelled was never a friendship: no record', async () => {

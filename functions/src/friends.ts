@@ -1,4 +1,4 @@
-import { FieldValue, type Firestore } from "firebase-admin/firestore";
+import { Timestamp, type Firestore } from "firebase-admin/firestore";
 
 /**
  * Friendships that ended, written down where both people can read it.
@@ -9,7 +9,10 @@ import { FieldValue, type Firestore } from "firebase-admin/firestore";
  * reinstall cannot: somebody unfriended long ago stayed in the comments
  * that phone's owner had written, and could be let back into them.
  *
- * `endedFriendships/{pairId}` is `{users, endedAt}` and nothing else. It
+ * `endedFriendships/{pairId}` is `{users, endedAt, expireAt}` and nothing
+ * else. `expireAt` is ninety days after `endedAt`, and a TTL policy on it
+ * (firestore.indexes.json) deletes the record then: long enough for each
+ * phone to have opened and pruned, and not a list kept for ever. It
  * does not say who ended it or how — an unfriend and a block leave the
  * same record, so reading it tells neither person anything the missing
  * friendship has not already. Only this function writes it; each of the
@@ -17,6 +20,14 @@ import { FieldValue, type Firestore } from "firebase-admin/firestore";
  * wrote (see EndedFriendships in lib/features/friends/audience_widen.dart).
  */
 export const ENDED = "endedFriendships";
+
+/** How long a record is kept after the friendship ended. */
+export const ENDED_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
+
+/** The record for a friendship that ended at [at]. */
+export function endedRecord(users: [string, string], at: Timestamp): FirebaseFirestore.DocumentData {
+  return { users, endedAt: at, expireAt: Timestamp.fromMillis(at.toMillis() + ENDED_KEPT_MS) };
+}
 
 /**
  * The friendships document id for a pair. MUST stay byte-identical to
@@ -75,7 +86,7 @@ export async function recordEnded(
     }
     // Accepted before and gone (or no longer accepted) now.
     if (!wasAccepted || isAccepted) return "none";
-    tx.set(record, { users, endedAt: FieldValue.serverTimestamp() });
+    tx.set(record, endedRecord(users, Timestamp.now()));
     return "ended";
   });
 }
@@ -128,7 +139,7 @@ export async function deriveEnded(
       const wrote = await db.runTransaction(async (tx) => {
         const [now, had] = await Promise.all([tx.get(db.doc(`friendships/${id}`)), tx.get(db.doc(`${ENDED}/${id}`))]);
         if (had.exists || (now.exists && now.get("status") === "accepted")) return false;
-        tx.set(db.doc(`${ENDED}/${id}`), { users, endedAt: FieldValue.serverTimestamp() });
+        tx.set(db.doc(`${ENDED}/${id}`), endedRecord(users, Timestamp.now()));
         return true;
       });
       if (wrote) written++;

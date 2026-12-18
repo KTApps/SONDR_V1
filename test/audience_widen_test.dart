@@ -134,7 +134,8 @@ void main() {
     test('one refused comment costs that one, not its batch nor the next',
         () async {
       store = many(45)..refusedComments.add('posts/x3/comments/c');
-      expect(await widener().widen({'new'}), isTrue);
+      expect(await widener().widen({'new'}), isFalse,
+          reason: 'refused is not done: the next launch comes back for it');
       expect(store.comments['posts/x3/comments/c']!.$2, [me, 'a']);
       for (var i = 0; i < 45; i++) {
         if (i == 3) continue;
@@ -165,11 +166,40 @@ void main() {
         comments: const {},
         others: const {},
       )..refusedPosts.add('posts/p2');
-      expect(await widener().widen({'new'}), isTrue);
+      expect(await widener().widen({'new'}), isFalse,
+          reason: 'refused is not done');
       expect(store.posts['posts/p2'], [me]);
       for (final i in [0, 1, 3, 4, 5]) {
         expect(store.posts['posts/p$i'], [me, 'new']);
       }
+    });
+
+    // Audit before build 122: after three refusals in a row the rest of
+    // the chunk was never tried, and the run still answered "done" — so
+    // the reconcile saved the friend list and never came back.
+    test('three refusals in a row stop the chunk, and that is not "done"',
+        () async {
+      store = _Audiences(
+        posts: {for (var i = 0; i < 8; i++) 'posts/p$i': [me]},
+        comments: const {},
+        others: const {},
+      )..refusedPosts.addAll(['posts/p0', 'posts/p1', 'posts/p2']);
+      expect(await widener().widen({'new'}), isFalse);
+      expect(store.posts['posts/p7'], [me], reason: 'never tried');
+
+      // Next launch the refusals have passed: everything goes through.
+      store.refusedPosts.clear();
+      expect(await widener().widen({'new'}), isTrue);
+      for (var i = 0; i < 8; i++) {
+        expect(store.posts['posts/p$i'], [me, 'new']);
+      }
+    });
+
+    test('a document that has gone is nothing to come back for', () async {
+      store = many(4)..missingComments.add('posts/x2/comments/c');
+      expect(await widener().widen({'new'}), isTrue);
+      expect(store.comments['posts/x0/comments/c']!.$2, [me, 'a', 'late']);
+      expect(store.comments['posts/x3/comments/c']!.$2, [me, 'a', 'late']);
     });
 
     test('a comment never follows its post back to somebody I blocked or lost',
@@ -227,6 +257,9 @@ class _Audiences implements WidenableAudiences {
   final Set<String> refusedComments = {};
   final Set<String> refusedPosts = {};
 
+  /// Comments deleted since they were listed: the write answers not-found.
+  final Set<String> missingComments = {};
+
   /// Comment batches (by order of arrival, from 0) the network drops.
   final Set<int> droppedCommentBatches = {};
   final List<int> commentBatchSizes = [];
@@ -277,6 +310,9 @@ class _Audiences implements WidenableAudiences {
   @override
   Future<void> setComments(List<(String, List<String>)> updates) async {
     if (updates.any((u) => refusedComments.contains(u.$1))) throw _denied();
+    if (updates.any((u) => missingComments.contains(u.$1))) {
+      throw FirebaseException(plugin: 'cloud_firestore', code: 'not-found');
+    }
     final nth = commentBatchSizes.length;
     commentBatchSizes.add(updates.length);
     if (droppedCommentBatches.contains(nth)) throw _dropped();

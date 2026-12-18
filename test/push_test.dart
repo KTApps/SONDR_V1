@@ -427,6 +427,119 @@ void main() {
       expect(platform.tokenReads, 0);
     });
   });
+
+  // Audit before 122, item 9. Signing out waits three seconds for the
+  // token to come off the account and then signs out regardless. On a slow
+  // connection it had not, and the phone — a guest's now, who cannot touch
+  // another account's documents — went on receiving that account's pushes.
+  group('a sign-out that could not take the phone off the account', () {
+    late _Platform platform;
+    late _Left left;
+
+    /// One launch: [backend] null is a guest.
+    Future<PushRegistrar> launch({required String uid, PushBackend? backend}) async {
+      final container = ProviderContainer(overrides: [
+        pushPlatformProvider.overrideWithValue(platform),
+        pushBackendProvider.overrideWithValue(backend),
+        pushLeftStoreProvider.overrideWithValue(left),
+        currentUidProvider.overrideWithValue(uid),
+      ]);
+      addTearDown(container.dispose);
+      await container.read(pushPermissionProvider.future);
+      final registrar = container.read(pushRegistrarProvider);
+      // The phone's memory is read to one side; let it be acted on.
+      for (var i = 0; i < 3; i++) {
+        await Future<void>.delayed(Duration.zero);
+        await registrar.settle();
+      }
+      return registrar;
+    }
+
+    /// Ada signs out on a connection that never answers.
+    Future<_Backend> slowSignOut() async {
+      final ada = _Backend()..stuck = true;
+      final registrar = await launch(uid: 'ada', backend: ada);
+      expect(ada.tokens, {'tok-1'});
+      await registrar.unregister();
+      expect(ada.tokens, {'tok-1'}, reason: 'still on the account');
+      return ada;
+    }
+
+    setUp(() {
+      platform = _Platform()..current = PushPermission.authorized;
+      left = _Left();
+    });
+
+    test('the sign-out is not held past the wait, and the phone remembers', () async {
+      final clock = Stopwatch()..start();
+      await slowSignOut();
+      expect(clock.elapsed, lessThan(kPushRemoveWait + const Duration(seconds: 2)));
+      expect(left.uid, 'ada');
+    });
+
+    test('the next launch, still a guest: the token is given up, once', () async {
+      await slowSignOut();
+      await launch(uid: 'guest-1');
+      expect(platform.discarded, ['tok-1'], reason: 'a push to it reaches nothing now');
+      expect(left.uid, isNull);
+
+      await launch(uid: 'guest-1');
+      expect(platform.discarded, ['tok-1'], reason: 'nothing owed, nothing given up');
+    });
+
+    test('no connection at that launch either: still owed, done at the one after', () async {
+      await slowSignOut();
+      platform.online = false;
+      await launch(uid: 'guest-1');
+      expect(platform.discarded, isEmpty);
+      expect(left.uid, 'ada');
+
+      platform.online = true;
+      await launch(uid: 'guest-1');
+      expect(platform.discarded, ['tok-1']);
+      expect(left.uid, isNull);
+    });
+
+    test('the account signs back in instead: the token is kept, and theirs', () async {
+      final ada = await slowSignOut();
+      ada.stuck = false;
+      await launch(uid: 'ada', backend: ada);
+      expect(platform.discarded, isEmpty);
+      expect(ada.tokens, {'tok-1'});
+      expect(left.uid, isNull);
+    });
+
+    test('somebody else signs in: the old token is given up and they get the new one', () async {
+      final ada = await slowSignOut();
+      final ben = _Backend();
+      await launch(uid: 'ben', backend: ben);
+      expect(platform.discarded, ['tok-1']);
+      expect(ben.tokens, {'fresh-1'});
+      expect(ada.tokens, {'tok-1'}, reason: 'dead: nothing sent to it arrives');
+    });
+
+    test('a sign-out that worked owes nothing', () async {
+      final ada = _Backend();
+      final registrar = await launch(uid: 'ada', backend: ada);
+      await registrar.unregister();
+      await Future<void>.delayed(Duration.zero);
+      expect(ada.tokens, isEmpty);
+      expect(left.uid, isNull);
+      await launch(uid: 'guest-1');
+      expect(platform.discarded, isEmpty);
+    });
+  });
+}
+
+/// The phone's memory of an account it could not be taken off.
+class _Left implements PushLeftStore {
+  String? uid;
+  @override
+  Future<String?> read() async => uid;
+  @override
+  Future<void> write(String uid) async => this.uid = uid;
+  @override
+  Future<void> clear() async => uid = null;
 }
 
 class _Platform implements PushPlatform {
@@ -471,6 +584,17 @@ class _Platform implements PushPlatform {
   Stream<PushTap> get taps => _taps.stream;
   @override
   Future<void> showInForeground() async {}
+
+  /// Whether giving the token up can reach Firebase.
+  bool online = true;
+  final List<String> discarded = [];
+  @override
+  Future<void> discardToken() async {
+    if (!online) throw StateError('offline');
+    final was = tokenValue;
+    if (was != null) discarded.add(was);
+    tokenValue = 'fresh-${discarded.length}';
+  }
 }
 
 class _Backend implements PushBackend {
@@ -485,8 +609,13 @@ class _Backend implements PushBackend {
   Future<void> setEnabled(bool on) async => enabled = on;
   @override
   Future<void> saveToken(String token) async => tokens.add(token);
+  /// A connection that never answers: the removal waits for ever.
+  bool stuck = false;
   @override
-  Future<void> removeToken(String token) async => tokens.remove(token);
+  Future<void> removeToken(String token) async {
+    if (stuck) return Completer<void>().future;
+    tokens.remove(token);
+  }
 }
 
 class _Store implements PushAskStore {

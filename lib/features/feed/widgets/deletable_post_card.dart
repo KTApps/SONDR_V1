@@ -24,7 +24,7 @@ import '../posts_repository.dart';
 /// What the question says when the deleting failed. A card still
 /// standing was taken as the message, and it is not one: a post that
 /// refuses to go looks exactly like a tap that missed.
-const String kDeleteFailed = 'Couldn’t delete. Try again.';
+const String kDeleteFailed = kCouldNotDelete;
 
 class DeletablePostCard extends ConsumerStatefulWidget {
   const DeletablePostCard({

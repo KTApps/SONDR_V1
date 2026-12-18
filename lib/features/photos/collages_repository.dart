@@ -42,7 +42,8 @@ class CollagesRepository {
 
   /// Drop [photoId] from whichever of [taskId]'s collages hold it, keeping
   /// each one's `edited` flag and `createdAt`. A collage left with nothing
-  /// in it is deleted, so the stretch falls back to showing its band.
+  /// in it is deleted, so the stretch falls back to showing its band —
+  /// but one that was shared is kept, empty, with its post.
   /// Returns the milestone it was removed from, or null if none held it.
   Future<int?> removePhoto(String taskId, String photoId) async {
     final snap = await _col.where('taskId', isEqualTo: taskId).get();
@@ -56,7 +57,11 @@ class CollagesRepository {
         for (final id in collage.photoIds)
           if (id != photoId) id,
       ];
-      if (remaining.isEmpty) {
+      // Left with nothing, it is deleted — unless it was shared. The
+      // record is what says so (its post, and the cover it went out
+      // with): deleted, the milestone offered Share again and could be
+      // posted twice. Kept empty, it is not browsed, and reads as shared.
+      if (remaining.isEmpty && data['postId'] == null) {
         await d.reference.delete();
         continue;
       }

@@ -18,7 +18,6 @@ import 'package:sondr/features/tasks/models/task.dart';
 import 'package:sondr/features/tasks/tasks_providers.dart';
 
 import 'fake_share_backend.dart';
-import 'support/audit_122.dart';
 import 'tiny_png.dart';
 
 /// What the share job must never do, each of which it once did: lose the
@@ -240,7 +239,7 @@ void main() {
       await r.resume();
       await until(() => backend.posts.containsKey('post-1'));
       expect(backend.posts['post-1']!['audience'], ['me', 'a']);
-    }, skip: listedNotFixed('a resumed share writes the audience it read before the wait'));
+    });
   });
 
   group('closed right after posting', () {
@@ -397,7 +396,7 @@ void main() {
       expect(records.map((c) => c.postId), ['post-1']);
       expect(milestoneShare(only(records), {'post-1': _post('post-1')}), WorkShare.linked,
           reason: 'Share is offered again while the post is live');
-    }, skip: listedNotFixed('a shared milestone left with no photos forgets its post'));
+    });
 
     test('no collage record: the share makes one, and the milestone reads as shared (audit F4)', () async {
       final db = FakeFirebaseFirestore();
@@ -531,6 +530,46 @@ void main() {
       expect(r.sharingMilestones.value, {'t|20'}, reason: 'not before the pages have read it');
       told.complete();
       await until(() => r.sharingMilestones.value.isEmpty);
+    });
+
+    test('a photo\'s own share is in hand from Share until the pages have read it, and after a discard is not', () async {
+      final shot = shotIn(jobDir('post-1'));
+      final backend = FakeShareBackend()..holdUploads = Completer<void>();
+      final told = Completer<void>();
+      var asked = 0;
+      final r = ShareJobRunner(
+        store: MemoryShareJobStore(),
+        backend: backend,
+        dirFor: (id) async => jobDir(id)..createSync(recursive: true),
+        encoder: NoEncode(),
+        cached: (_) async => null,
+        backoff: const [Duration.zero, Duration.zero, Duration.zero],
+        onLinked: () {
+          asked++;
+          return told.future;
+        },
+      );
+      expect(r.sharingPhotos.value, isEmpty);
+      final job = session(shot);
+      await r.begin(job);
+      expect(r.sharingPhotos.value, {job.photos.single.id});
+      expect(r.sharingMilestones.value, isEmpty);
+      backend.holdUploads!.complete();
+      await until(() => asked == 1);
+      expect(backend.posts, hasLength(1));
+      expect(r.sharingPhotos.value, {job.photos.single.id}, reason: 'not before the pages have read it');
+      told.complete();
+      await until(() => r.sharingPhotos.value.isEmpty);
+
+      // Given up: still in hand. Discarded with no post: not.
+      final shot2 = shotIn(jobDir('post-1'));
+      final failing = FakeShareBackend()..failAt = 'upload'..failTimes = 999;
+      final r2 = runner(failing);
+      await r2.begin(session(shot2));
+      await until(() => r2.stateOf('post-1')?.status == ShareJobStatus.failed);
+      expect(r2.sharingPhotos.value, {job.photos.single.id});
+      await r2.discardFailed();
+      expect(r2.sharingPhotos.value, isEmpty);
     });
 
     test('shared at the crossing, the record is dated the moment of Share', () async {

@@ -7,7 +7,7 @@ import '../../shared/back_chevron.dart';
 import '../../shared/blur_sheet.dart' show kBlurExitTop;
 import '../../shared/hold_to_delete.dart';
 import '../../shared/sondr_action.dart';
-import '../feed/firebase_share_backend.dart' show sharingMilestonesProvider;
+import '../feed/firebase_share_backend.dart' show sharingMilestonesProvider, sharingPhotosProvider;
 import '../feed/models/comment.dart';
 import '../feed/models/post.dart';
 import '../feed/story_builder.dart' show bandSecondsAfter;
@@ -18,6 +18,7 @@ import '../history/calendar_filter.dart';
 import 'capture_flow.dart';
 import 'milestone_edit.dart';
 import 'models/photo.dart';
+import '../profile/public_profile.dart' show liveHandle, liveName;
 import 'photo_refresh.dart';
 import 'your_work.dart';
 import 'your_work_screen.dart';
@@ -204,6 +205,9 @@ class _WorkPhotoViewerState extends ConsumerState<WorkPhotoViewer> {
     final data = ref.watch(workDataProvider).value;
     final current = _live(_photos[_index.clamp(0, _photos.length - 1)], data);
     final share = photoShare(current, data?.posts);
+    // The photos with a share in hand: not offered again until it ends
+    // with no post, and no longer "only you" — on their way to friends.
+    final sharing = ref.watch(sharingPhotosProvider);
     return _ViewerFrame(
       page: PageView.builder(
         key: kWorkPagesKey,
@@ -227,7 +231,7 @@ class _WorkPhotoViewerState extends ConsumerState<WorkPhotoViewer> {
             under: switch (s) {
               WorkShare.linked => _Comments(postId: p.postId!),
               WorkShare.unlinked => null,
-              WorkShare.none => const _OnlyYou(),
+              WorkShare.none => sharing.contains(p.id) ? null : const _OnlyYou(),
             },
             position: '${i + 1} of ${_photos.length}',
           );
@@ -235,14 +239,20 @@ class _WorkPhotoViewerState extends ConsumerState<WorkPhotoViewer> {
       ),
       actions: [
         SondrAction(label: 'Close', onPressed: () => Navigator.of(context).maybePop()),
+        // In hand: the word stays where Share was, and does nothing.
         if (share == WorkShare.none)
-          SondrAction(label: 'Share', onPressed: () => _share(current)),
+          sharing.contains(current.id)
+              ? const SondrAction(label: kSharingLabel, onPressed: null)
+              : SondrAction(label: 'Share', onPressed: () => _share(current)),
       ],
     );
   }
 }
 
 const Key kWorkPagesKey = ValueKey('work-pages');
+
+/// Where Share was, while a photo's share is on its way.
+const String kSharingLabel = 'Sharing…';
 
 class WorkMilestoneViewer extends ConsumerWidget {
   const WorkMilestoneViewer({super.key, required this.milestone});
@@ -370,6 +380,15 @@ class _OnlyYou extends StatelessWidget {
   }
 }
 
+/// The name over a comment: the one its author gives now, failing that
+/// the handle they hold now, and the comment's own copies until those are
+/// known.
+String _nameNow(WidgetRef ref, Comment c) {
+  final name = liveName(ref, c.authorUid, c.author.displayName);
+  if (name.isNotEmpty) return name;
+  return liveHandle(ref, c.authorUid, c.author.username).replaceFirst('@', '');
+}
+
 /// The newest two comments, oldest of them first, and the way to all of
 /// them — the comments sheet Posts opens, reply and delete included.
 class _Comments extends ConsumerWidget {
@@ -394,9 +413,8 @@ class _Comments extends ConsumerWidget {
               TextSpan(
                 children: [
                   TextSpan(
-                    text: c.author.displayName.isNotEmpty
-                        ? c.author.displayName
-                        : c.author.username.replaceFirst('@', ''),
+                    // Who they are now, not who they were that day.
+                    text: _nameNow(ref, c),
                     style: TextStyle(fontWeight: FontWeight.w700, color: tokens.textPrimary),
                   ),
                   const TextSpan(text: '  '),

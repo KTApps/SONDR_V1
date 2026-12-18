@@ -122,6 +122,7 @@ class FriendsRepository {
     ContentPruner? pruner,
     AudienceWidener? widener,
     FriendSetStore? friendSets,
+    EndedHandledStore? endedHandled,
     NotificationsWriter? notifier,
   }) : notifier = notifier ?? FirestoreNotificationsWriter(db: db, uid: uid),
        friendSets = friendSets ?? PrefsFriendSetStore(),
@@ -130,7 +131,7 @@ class FriendsRepository {
            ContentPruner(
              uid: uid,
              audiences: FirestoreAudiences(db: db, uid: uid),
-             pending: PrefsPendingPrunes(),
+             pending: PrefsPendingPrunes(uid: uid),
            ) {
     this.widener =
         widener ??
@@ -146,6 +147,14 @@ class FriendsRepository {
       confirmed: confirmedFriendUids,
       widener: this.widener,
       pruner: this.pruner,
+      ended: EndedFriendships(
+        uid: uid,
+        source: FirestoreEndedFriendships(db: db, uid: uid),
+        handled: endedHandled ?? PrefsEndedHandledStore(),
+        friendSets: this.friendSets,
+        confirmed: confirmedFriendUids,
+        pruner: this.pruner,
+      ),
     );
   }
 

@@ -175,8 +175,13 @@ abstract class PendingPrunes {
 /// Same suite and the same async API as the session store, so there is one
 /// place on the device where this app keeps state that has to outlive a
 /// process.
+///
+/// PER ACCOUNT. It used to be one list for the phone, so a prune one
+/// account had not finished was run by whoever signed in next — taking a
+/// stranger to the first account, and possibly a friend of the second, out
+/// of the second account's posts.
 class PrefsPendingPrunes implements PendingPrunes {
-  PrefsPendingPrunes({SharedPreferencesAsync? prefs})
+  PrefsPendingPrunes({required this.uid, SharedPreferencesAsync? prefs})
     : _prefs =
           prefs ??
           SharedPreferencesAsync(
@@ -185,14 +190,39 @@ class PrefsPendingPrunes implements PendingPrunes {
             ),
           );
 
-  static const String key = 'sondr.pendingPrunes';
+  /// Whose prunes these are. Null — nobody signed in, or the account has
+  /// just been deleted — keeps nothing and reads nothing.
+  final String? uid;
+
+  /// The phone-wide list builds up to 121 kept. Nothing in it says whose it
+  /// was, and running it as the wrong account is the bug, so it is thrown
+  /// away rather than adopted: whoever it was for is still caught by the
+  /// reconcile, which compares that account's own saved friend list, and
+  /// by the server's record of ended friendships.
+  static const String legacyKey = 'sondr.pendingPrunes';
+
+  static String keyFor(String uid) => 'sondr.pendingPrunes.$uid';
 
   final SharedPreferencesAsync _prefs;
+  bool _legacyDropped = false;
+
+  Future<void> _dropLegacy() async {
+    if (_legacyDropped) return;
+    _legacyDropped = true;
+    try {
+      await _prefs.remove(legacyKey);
+    } catch (e) {
+      debugPrint('SONDR pending prunes legacy drop error: ${e.runtimeType}');
+    }
+  }
 
   @override
   Future<List<String>> read() async {
+    await _dropLegacy();
+    final uid = this.uid;
+    if (uid == null || uid.isEmpty) return const [];
     try {
-      return await _prefs.getStringList(key) ?? const [];
+      return await _prefs.getStringList(keyFor(uid)) ?? const [];
     } catch (e) {
       debugPrint('SONDR pending prunes read error: ${e.runtimeType}');
       return const [];
@@ -214,8 +244,14 @@ class PrefsPendingPrunes implements PendingPrunes {
   }
 
   Future<void> _write(List<String> uids) async {
+    final uid = this.uid;
+    if (uid == null || uid.isEmpty) return;
     try {
-      await _prefs.setStringList(key, uids);
+      if (uids.isEmpty) {
+        await _prefs.remove(keyFor(uid));
+        return;
+      }
+      await _prefs.setStringList(keyFor(uid), uids);
     } catch (e) {
       debugPrint('SONDR pending prunes write error: ${e.runtimeType}');
     }

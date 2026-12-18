@@ -170,7 +170,9 @@ class DeviceCaches implements LocalCaches {
 final localCachesProvider = Provider<LocalCaches>(
   (ref) => DeviceCaches(
     session: ref.watch(sessionStoreProvider),
-    prunes: PrefsPendingPrunes(),
+    // Per account now, and by this point the account is gone: this
+    // clears the old phone-wide list only.
+    prunes: PrefsPendingPrunes(uid: null),
   ),
 );
 

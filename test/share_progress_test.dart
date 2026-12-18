@@ -165,6 +165,52 @@ void main() {
       await tester.pump(kPostedHold + kPostedFade + const Duration(milliseconds: 50));
     });
 
+    testWidgets('tried again: "Posting…" where "Couldn’t post" stood, then "Posted"', (tester) async {
+      final r = runner(FakeShareBackend(), store: MemoryShareJobStore());
+      r.states.value = const {'p': ShareJobState(ShareJobStatus.failed, attempts: 3)};
+      await pumpLine(tester, r);
+      final failed = find.byWidgetPredicate(
+        (w) => w is Text && w.textSpan != null && w.textSpan!.toPlainText().startsWith(kCouldNotPostText),
+      );
+      expect(failed, findsOneWidget);
+      final at = tester.getTopLeft(failed);
+      for (final status in [ShareJobStatus.running, ShareJobStatus.waiting]) {
+        r.states.value = {'p': ShareJobState(status, retrying: true)};
+        await turn(tester);
+        expect(find.text(kPostingText), findsOneWidget);
+        expect(kPostingText, 'Posting…');
+        expect(tester.getTopLeft(find.text(kPostingText)), at, reason: 'in place');
+        expect(failed, findsNothing, reason: 'no Try again to tap twice, no Discard on a job on its way');
+        expect(find.textContaining('Uploading'), findsNothing);
+        expect(tester.widget<Text>(find.text(kPostingText)).style?.color, GreyscaleTokens.dark.textSecondary);
+      }
+      r.states.value = const {};
+      await turn(tester);
+      expect(find.text(kPostedText), findsOneWidget);
+      await tester.pump(kPostedHold + kPostedFade + const Duration(milliseconds: 50));
+    });
+
+    test('the line for a job tried again beside one uploading is the upload', () {
+      expect(
+        shareLineOf(const {'a': ShareJobState(ShareJobStatus.running, retrying: true)})?.kind,
+        ShareLineKind.posting,
+      );
+      expect(
+        shareLineOf(const {
+          'a': ShareJobState(ShareJobStatus.running, retrying: true),
+          'b': ShareJobState(ShareJobStatus.running, uploadedBytes: 1, totalBytes: 2),
+        })?.kind,
+        ShareLineKind.uploading,
+      );
+      expect(
+        shareLineOf(const {
+          'a': ShareJobState(ShareJobStatus.running, retrying: true),
+          'b': ShareJobState(ShareJobStatus.failed),
+        })?.kind,
+        ShareLineKind.failed,
+      );
+    });
+
     testWidgets('when it gives up: "Couldn’t post · Try again", and the word tries the jobs again', (tester) async {
       final backend = FakeShareBackend()..failAt = 'createPost'..failTimes = 99;
       final store = MemoryShareJobStore();

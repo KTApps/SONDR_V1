@@ -257,6 +257,31 @@ final liveHandleProvider =
 String liveHandle(WidgetRef ref, String uid, String stored) =>
     ref.watch(liveHandleProvider(uid)) ?? stored;
 
+/// The name somebody gives NOW, or null when it cannot be said yet.
+///
+/// The same copy-at-write problem as the handle, and the same answer: a
+/// post and a comment keep the name their author had that day, so this is
+/// read back from the same published profile, by the same one read —
+/// [publicProfileProvider] is shared with [liveHandleProvider], so naming
+/// someone costs nothing a handle had not already paid for.
+///
+/// Null only while the profile is unknown. A profile that is known and
+/// gives no name answers '' — that is their name now, and the row falls
+/// back to the handle rather than to a name they no longer use.
+final liveNameProvider =
+    Provider.autoDispose.family<String?, String>((ref, ofUid) {
+  if (ofUid.isEmpty) return null;
+  if (ofUid == ref.watch(currentUidProvider)) {
+    return ref.watch(currentProfileProvider).value?.displayName;
+  }
+  return ref.watch(publicProfileProvider(ofUid)).value?.displayName;
+});
+
+/// The name to print for [uid]: the one they give now, and until that is
+/// known — or if it never can be — the [stored] copy the row came with.
+String liveName(WidgetRef ref, String uid, String stored) =>
+    ref.watch(liveNameProvider(uid)) ?? stored;
+
 /// How a friend mirror is read. A seam, so a test can watch the reads
 /// happen — the thing that was wrong here is a read that never happened
 /// again.

@@ -681,10 +681,16 @@ class ShareJobState {
     this.uploadedBytes = 0,
     this.totalBytes = 0,
     this.lastError,
+    this.retrying = false,
   });
 
   final ShareJobStatus status;
   final int attempts;
+
+  /// Being tried again by hand, after it had given up: the line says
+  /// "Posting…" where "Couldn't post" stood, until it lands or gives up
+  /// again.
+  final bool retrying;
 
   /// Why the last attempt failed, or why the job was discarded.
   final String? lastError;
@@ -700,6 +706,7 @@ class ShareJobState {
         uploadedBytes: uploadedBytes ?? this.uploadedBytes,
         totalBytes: totalBytes ?? this.totalBytes,
         lastError: lastError,
+        retrying: retrying,
       );
 }
 
@@ -753,20 +760,43 @@ class ShareJobRunner {
   final ValueNotifier<Set<String>> sharingMilestones = ValueNotifier(const {});
   final Map<String, String> _milestoneOf = {};
 
+  /// The photos with a share of their own in hand — a session post's —
+  /// by id, for exactly as long as a milestone is in [sharingMilestones]:
+  /// "Your work" says "Sharing…" where Share was, so a photo is not
+  /// shared a second time before its first post has landed.
+  final ValueNotifier<Set<String>> sharingPhotos = ValueNotifier(const {});
+  final Map<String, List<String>> _photosOf = {};
+
   void _track(ShareJob job) {
     final key = job.milestoneKey;
-    if (key == null || _milestoneOf[job.postId] == key) return;
+    if (key == null) {
+      if (_photosOf.containsKey(job.postId)) return;
+      _photosOf[job.postId] = [for (final p in job.photos) p.id];
+      sharingPhotos.value = {for (final ids in _photosOf.values) ...ids};
+      return;
+    }
+    if (_milestoneOf[job.postId] == key) return;
     _milestoneOf[job.postId] = key;
     sharingMilestones.value = _milestoneOf.values.toSet();
   }
 
   void _untrack(String postId) {
+    if (_photosOf.remove(postId) != null) {
+      sharingPhotos.value = {for (final ids in _photosOf.values) ...ids};
+    }
     if (_milestoneOf.remove(postId) == null) return;
     sharingMilestones.value = _milestoneOf.values.toSet();
   }
 
   final Set<String> _running = {};
   final Set<String> _cancelled = {};
+
+  /// The jobs being tried again by hand (see [ShareJobState.retrying]),
+  /// and each one's start — the record read and written back — which a
+  /// Discard waits out, so it never throws a job away between the two and
+  /// has the retry write it back and post it.
+  final Set<String> _byHand = {};
+  final Map<String, Future<void>> _retryStarting = {};
 
   /// The jobs thrown away whose shot is being saved privately right now.
   final Set<String> _keeping = {};
@@ -781,6 +811,22 @@ class ShareJobRunner {
   ShareJobState? stateOf(String postId) => states.value[postId];
 
   void _setState(String postId, ShareJobState? s) {
+    // A job tried again by hand stays "retrying" for as long as it is at
+    // work — through its own waits — and no longer.
+    final atWork = s != null &&
+        (s.status == ShareJobStatus.running || s.status == ShareJobStatus.waiting);
+    if (!atWork) {
+      _byHand.remove(postId);
+    } else if (_byHand.contains(postId) && !s.retrying) {
+      s = ShareJobState(
+        s.status,
+        attempts: s.attempts,
+        uploadedBytes: s.uploadedBytes,
+        totalBytes: s.totalBytes,
+        lastError: s.lastError,
+        retrying: true,
+      );
+    }
     final next = Map<String, ShareJobState>.from(states.value);
     if (s == null) {
       next.remove(postId);
@@ -1052,11 +1098,36 @@ class ShareJobRunner {
   /// Try a failed job again from where it stopped — with its attempts
   /// back at nought, in the record as well as in hand, or the first
   /// stumble would end it.
+  ///
+  /// It is said at once — the state is "running, retrying" before the
+  /// first read — so the word that was tapped is gone, not tapped twice,
+  /// and Discard is not offered on a job that is on its way.
   Future<void> retry(String postId) async {
-    final job = await _load(postId);
-    if (job == null || job.discarded || _running.contains(postId)) return;
-    final fresh = job.copyWith(attempts: 0);
-    await _save(fresh);
+    if (_running.contains(postId) || _retryStarting.containsKey(postId)) return;
+    final before = states.value[postId];
+    final started = Completer<void>();
+    _retryStarting[postId] = started.future;
+    _byHand.add(postId);
+    _setState(postId, const ShareJobState(ShareJobStatus.running));
+    final ShareJob fresh;
+    try {
+      final job = await _load(postId);
+      if (job == null || job.discarded) {
+        // Nothing to try: as it was, or nothing where there is no record.
+        _setState(postId, job == null ? null : before);
+        return;
+      }
+      fresh = job.copyWith(attempts: 0);
+      await _save(fresh);
+    } catch (_) {
+      _setState(postId, before);
+      rethrow;
+    } finally {
+      _retryStarting.remove(postId);
+      started.complete();
+    }
+    // Straight on, with nothing awaited between: whoever waited for the
+    // start finds the job running.
     await _run(fresh);
   }
 
@@ -1078,6 +1149,10 @@ class ShareJobRunner {
   /// post has landed is not thrown away at all — only its linking is left,
   /// and that is run again.
   Future<void> cancel(String postId) async {
+    // A retry just asked for is let read and write its record first; it
+    // is running by the time this goes on.
+    final starting = _retryStarting[postId];
+    if (starting != null) await starting;
     final running = _running.contains(postId);
     // Only a job that is running reads this; left behind for one that is
     // not, it would stop the job's linking from ever being run again.
@@ -1207,9 +1282,13 @@ class ShareJobRunner {
     // Only for a post still to be written: the linking alone needs neither.
     final toPost = job.step.index < ShareStep.posted.index;
     final authorFuture = toPost ? backend.author() : null;
-    final audienceFuture = !toPost || job.audience != null
-        ? Future.value(job.audience ?? const <String>[])
-        : backend.audience();
+    // The friends are read on EVERY attempt, never taken from the record:
+    // an attempt that follows a wait — a retry, a relaunch — would
+    // otherwise post to whoever was a friend before it, someone since
+    // unfriended or blocked among them.
+    final audienceFuture = toPost ? backend.audience() : null;
+    // Its failure is the write's to report, at the await below.
+    audienceFuture?.ignore();
 
     if (job.step.index < ShareStep.uploaded.index) {
       job = await _upload(job, trace);
@@ -1220,9 +1299,9 @@ class ShareJobRunner {
     if (job.step.index < ShareStep.posted.index) {
       _checkCancelled(job.postId);
       final author = await authorFuture!;
-      // The friends are decided and kept BEFORE the write, so a rerun
-      // after a crash between the two reaches the same people.
-      final audience = await audienceFuture;
+      // Kept on the record beside the write, for the trace of who it
+      // went to; a rerun reads them again.
+      final audience = await audienceFuture!;
       job = job.copyWith(audience: audience);
       await _persist(job);
       // The post alone. A milestone's friends hear of it from the server,

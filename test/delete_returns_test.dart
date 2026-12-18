@@ -19,6 +19,7 @@ import 'package:sondr/features/feed/widgets/deletable_post_card.dart';
 import 'package:sondr/features/feed/widgets/milestone_card.dart';
 import 'package:sondr/shared/blur_sheet.dart';
 import 'package:sondr/shared/cached_photo.dart';
+import 'package:sondr/shared/hold_to_delete.dart';
 
 import 'tiny_png.dart';
 
@@ -214,7 +215,10 @@ void main() {
       await open(tester, [shot('p1')]);
       await hold(tester, card('p1'));
       await tapDelete(tester);
-      await tapDelete(tester);
+      // The answer says so while it is busy, and is still there to tap.
+      await tester.tap(find.text(kDeleting));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       await answer(tester);
       expect(repo.deleted, ['p1']);
       await expectBackOnPosts(tester);

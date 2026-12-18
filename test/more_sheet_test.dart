@@ -742,6 +742,8 @@ class _PushPlatform implements PushPlatform {
   Stream<PushTap> get taps => const Stream.empty();
   @override
   Future<void> showInForeground() async {}
+  @override
+  Future<void> discardToken() async {}
 }
 
 class _PushBackend implements PushBackend {

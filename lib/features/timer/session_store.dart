@@ -101,6 +101,11 @@ class PrefsSessionStore implements SessionStore {
   ///   "pauses":      [[1760000600000, 1760000900000]]
   ///                                  // each finished pause, [fromMs, toMs];
   ///                                  // absent until the first resume
+  ///   "credited":    [1760003600000] // where each part already credited to
+  ///                                  // the task ended; absent unless a save
+  ///                                  // was made and the session kept. Only
+  ///                                  // the app reads it; the Lock Screen's
+  ///                                  // buttons carry it across untouched
   /// }
   /// ```
   ///
@@ -108,6 +113,17 @@ class PrefsSessionStore implements SessionStore {
   /// never stored — `(pausedAt ?? now) - startedAt - pausedMs`, floored at
   /// zero — so both sides compute the same answer and neither can drift.
   static const String key = 'sondr.session';
+
+  /// The session Stop last took away, by the instant it started.
+  ///
+  /// Stop wins. A Lock Screen Pause or Resume runs in another process: it
+  /// can read the session a moment before Stop clears it and write it
+  /// back, changed, a moment after — and the session was then found again
+  /// by the next read and carried on. So what was stopped is written down,
+  /// and a session with that start is never handed back: it is cleared
+  /// again instead. A new session has a new start, so nothing else is
+  /// refused.
+  static const String endedKey = 'sondr.session.ended';
 
   final SessionPrefs? _groupOverride;
   final SessionPrefs? _legacyOverride;
@@ -126,7 +142,12 @@ class PrefsSessionStore implements SessionStore {
     final group = await _get(_group, 'group');
     if (group != null) {
       _settled = true;
-      return SessionClock.decode(group);
+      final found = SessionClock.decode(group);
+      if (found != null && await _wasEnded(found)) {
+        await _remove(_group, 'group');
+        return null;
+      }
+      return found;
     }
     if (_settled) return null;
     return SessionClock.decode(await _migrate());
@@ -140,8 +161,30 @@ class PrefsSessionStore implements SessionStore {
     await _put(_group, clock.encode());
   }
 
+  /// Whether [session] is the one Stop last took away.
+  Future<bool> _wasEnded(SessionClock session) async {
+    try {
+      final ended = await _group.read(endedKey);
+      return ended == '${session.startedAt.millisecondsSinceEpoch}';
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   Future<void> clear() async {
+    // Which session is going, written down before it goes.
+    final going = SessionClock.decode(await _get(_group, 'group'));
+    if (going != null) {
+      try {
+        await _group.write(
+          endedKey,
+          '${going.startedAt.millisecondsSinceEpoch}',
+        );
+      } catch (e) {
+        debugPrint('SONDR session ended-mark error: ${e.runtimeType}');
+      }
+    }
     await _remove(_group, 'group');
     // The old key may still be there if the migration has not run this
     // launch. Stopping a session has to stop it in both places, or the next

@@ -67,7 +67,10 @@ The running timer appears on the Lock Screen and in the Dynamic Island.
   optional `pausedAt`, `taskId`, `taskName`, `taskSecondsBefore`,
   `confirmedMs`, optional `pauses` (each finished pause as `[fromMs, toMs]`,
   appended by whichever side resumes — "Set end time" needs to know when
-  the paused time was). Elapsed is always derived, never stored. Dart writes it in
+  the paused time was), optional `credited` (where each part already
+  credited to the task ended — only after a "Stop and sign out" save that
+  could not be confirmed kept the session; app-only, Swift just carries it).
+  Elapsed is always derived, never stored. Dart writes it in
   [session_store.dart](lib/features/timer/session_store.dart); Swift reads
   and writes the same bytes in `SessionSnapshot.swift` and
   `SessionMutation.swift`. **Both sides are checked against the same
@@ -87,6 +90,14 @@ The running timer appears on the Lock Screen and in the Dynamic Island.
   nothing on the other end in a test, and the read now happens before the
   session starts, so such a test **hangs** rather than failing. See
   `_NoStore` in [test/archive_test.dart](test/archive_test.dart).
+- **Time goes on the day it was worked.** Stop credits each running
+  stretch to its own local calendar day, split at midnight
+  (`SessionClock.secondsByDay`), in one write. The old behaviour — the
+  whole session on the day Stop was tapped — is retired.
+- **Stop wins.** `sondr.session.ended` in the App Group holds the start of
+  the session Stop last took away. A Lock Screen Pause or Resume that read
+  the session before the clear and wrote it back after is cleared again on
+  the next read, never restored.
 - **Known edge:** the app and an intent can both write the session. Each
   writes a complete state in one atomic key update, so neither corrupts the
   other, but a simultaneous write is last-one-wins.

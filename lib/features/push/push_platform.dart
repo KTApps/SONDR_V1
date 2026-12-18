@@ -70,6 +70,11 @@ abstract interface class PushPlatform {
   Future<String?> token();
   Stream<String> get tokenRefresh;
 
+  /// Give this phone's token up: Firebase forgets it, and a push sent to
+  /// it afterwards reaches nothing. The next [token] is a new one. Throws
+  /// when it could not be done — it needs a connection.
+  Future<void> discardToken();
+
   /// The push whose tap launched the app, if one did.
   Future<PushTap?> initialTap();
 
@@ -112,6 +117,9 @@ class FirebasePushPlatform implements PushPlatform {
 
   @override
   Stream<String> get tokenRefresh => _m.onTokenRefresh;
+
+  @override
+  Future<void> discardToken() => _m.deleteToken();
 
   @override
   Future<PushTap?> initialTap() async {

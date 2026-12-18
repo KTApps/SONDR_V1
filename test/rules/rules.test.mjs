@@ -3790,3 +3790,81 @@ describe('habits: the days from one on, by document id — FirestoreHabitsReposi
     }
   });
 });
+
+describe('ended friendships — the record a function writes, and the prune it asks for', () => {
+  /**
+   * Audit before build 122. `endedFriendships/{pairId}` is written by a
+   * Cloud Function when an accepted friendship is deleted; the two people
+   * may read it and nobody may write it. Each phone then takes the other
+   * out of what its owner wrote — with the same arrayRemove the prune has
+   * always used, so no write rule had to change.
+   */
+  before(async () => {
+    await env.clearFirestore();
+    await seed(async (db) => {
+      // A and B were friends; A and C still are.
+      await setDoc(doc(db, 'friendships/' + pairId(A, C)), {
+        users: [A, C].sort(), requestedBy: A, status: 'accepted',
+      });
+      await setDoc(doc(db, 'endedFriendships/' + pairId(A, B)), {
+        users: [A, B].sort(), endedAt: Timestamp.now(),
+      });
+      await setDoc(doc(db, 'endedFriendships/' + pairId(C, D)), {
+        users: [C, D].sort(), endedAt: Timestamp.now(),
+      });
+      await setDoc(doc(db, 'posts/aPost'), {
+        authorUid: A, type: 'session', audience: [A, B, C], createdAt: 1, commentCount: 0,
+      });
+      await setDoc(doc(db, 'posts/cPost'), {
+        authorUid: C, type: 'session', audience: [C, A, B], createdAt: 2, commentCount: 1,
+      });
+      await setDoc(doc(db, 'posts/cPost/comments/ac'), { authorUid: A, text: 'a', audience: [C, A, B] });
+    });
+  });
+
+  const mine = (uid) => getDocs(query(
+    collection(as(uid), 'endedFriendships'), where('users', 'array-contains', uid)));
+
+  it('each of the two finds it with the query the app runs — and only their own', async () => {
+    const a = await assertSucceeds(mine(A));
+    assert.deepEqual(a.docs.map((d) => d.id), [pairId(A, B)]);
+    assert.deepEqual(a.docs[0].data().users, [A, B].sort());
+    const b = await assertSucceeds(mine(B));
+    assert.deepEqual(b.docs.map((d) => d.id), [pairId(A, B)]);
+  });
+
+  it('somebody with none gets an empty list, not an error', async () => {
+    const e = await assertSucceeds(mine(E_UID));
+    assert.equal(e.size, 0);
+  });
+
+  it('nobody else reads a pair\'s record, by id or by asking for another person\'s', async () => {
+    await assertFails(getDoc(doc(as(C), 'endedFriendships/' + pairId(A, B))));
+    await assertFails(getDocs(query(
+      collection(as(C), 'endedFriendships'), where('users', 'array-contains', A))));
+    await assertFails(getDocs(collection(as(A), 'endedFriendships')));
+    await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), 'endedFriendships/' + pairId(A, B))));
+  });
+
+  it('no client writes one: not its own, not a forged one, not an edit, not a delete', async () => {
+    const forged = { users: [A, C].sort(), endedAt: serverTimestamp() };
+    await assertFails(setDoc(doc(as(A), 'endedFriendships/' + pairId(A, C)), forged));
+    await assertFails(updateDoc(doc(as(A), 'endedFriendships/' + pairId(A, B)), { endedAt: serverTimestamp() }));
+    await assertFails(deleteDoc(doc(as(A), 'endedFriendships/' + pairId(A, B))));
+    await assertFails(deleteDoc(doc(as(B), 'endedFriendships/' + pairId(A, B))));
+  });
+
+  it('what the phone then does: takes them out of its own post and its own comment, and they get a shorter feed', async () => {
+    const db = as(A);
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'posts/aPost'), { audience: arrayRemove(B) });
+    batch.update(doc(db, 'posts/cPost/comments/ac'), { audience: arrayRemove(B) });
+    await assertSucceeds(batch.commit());
+
+    const feed = await assertSucceeds(getDocs(query(
+      collection(as(B), 'posts'), where('audience', 'array-contains', B))));
+    assert.deepEqual(feed.docs.map((d) => d.id), ['cPost'], 'a shorter feed, not an error');
+    // Idempotent: the same again is accepted and changes nothing.
+    await assertSucceeds(updateDoc(doc(as(A), 'posts/aPost'), { audience: arrayRemove(B) }));
+  });
+});

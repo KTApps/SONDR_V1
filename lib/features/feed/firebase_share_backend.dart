@@ -285,6 +285,17 @@ final sharingMilestonesProvider = Provider<Set<String>>((ref) {
   return runner.sharingMilestones.value;
 });
 
+/// The photos with a share of their own in hand, by id: "Your work"
+/// says "Sharing…" where Share was. See [ShareJobRunner.sharingPhotos].
+final sharingPhotosProvider = Provider<Set<String>>((ref) {
+  final runner = ref.watch(shareJobRunnerProvider);
+  if (runner == null) return const {};
+  void listener() => ref.invalidateSelf();
+  runner.sharingPhotos.addListener(listener);
+  ref.onDispose(() => runner.sharingPhotos.removeListener(listener));
+  return runner.sharingPhotos.value;
+});
+
 /// What every job is doing, by post id, as the runner reports it. Empty
 /// when nothing is being shared.
 final shareStatesProvider = Provider<Map<String, ShareJobState>>((ref) {

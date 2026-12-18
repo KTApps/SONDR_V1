@@ -62,10 +62,22 @@ String deletePhotoBody(Photo photo, {required int? milestoneHours}) {
 /// Delete [photo] everywhere it is: its collage first, so no collage is
 /// ever left pointing at a doc that is gone, then the doc and its binary;
 /// the photo views are told last.
-Future<void> deletePhotoEverywhere(WidgetRef ref, Photo photo) async {
-  final deleter = ref.read(photoDeleterProvider);
-  // Taken now: what asked can be off the screen before the photo is gone.
-  final container = ProviderScope.containerOf(ref.context, listen: false);
+Future<void> deletePhotoEverywhere(WidgetRef ref, Photo photo) =>
+    deletePhotoEverywhereIn(
+      ProviderScope.containerOf(ref.context, listen: false),
+      photo,
+    );
+
+/// [deletePhotoEverywhere] for a caller that may outlive its widget: a
+/// question that stays up to be answered again. Take the container while
+/// whatever asked is on the screen and nothing here reads a `ref` — the
+/// photo's tile leaves the grid as the first try starts, and a second try
+/// through its `ref` could only ever fail.
+Future<void> deletePhotoEverywhereIn(
+  ProviderContainer container,
+  Photo photo,
+) async {
+  final deleter = container.read(photoDeleterProvider);
   await deleter.removeFromCollages(photo);
   await deleter.deletePhoto(photo);
   invalidatePhotoViewsIn(container);

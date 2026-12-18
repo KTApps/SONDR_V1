@@ -14,6 +14,7 @@ import 'package:sondr/features/feed/posts_repository.dart';
 import 'package:sondr/features/feed/single_post_screen.dart';
 import 'package:sondr/features/feed/widgets/comments_sheet.dart';
 import 'package:sondr/features/feed/widgets/post_card_chrome.dart';
+import 'package:sondr/features/feed/widgets/post_chrome.dart';
 import 'package:sondr/features/friends/content_prune.dart';
 import 'package:sondr/features/friends/friends_repository.dart';
 import 'package:sondr/features/friends/friends_screen.dart';
@@ -202,6 +203,83 @@ void main() {
       );
       expect(find.text('@$_new'), findsOneWidget);
       expect(find.text('@$_old'), findsNothing);
+    });
+  });
+
+  // Audit before 122, item 10: the NAME was still the day's copy. A name
+  // is what a comment and a byline print first, and at sign-up it is the
+  // handle itself — so B's old posts went on saying the old handle through
+  // the name, live handle or not.
+  group('after B changes name', () {
+    Future<void> bIs(String name) => db.doc('publicProfiles/b').set({
+      'handle': _new,
+      'displayName': name,
+      'hours': 3,
+    });
+
+    Comment said(String name) => Comment(
+      id: 'c',
+      authorUid: 'b',
+      author: PostAuthor(username: _old, displayName: name),
+      text: 'hello',
+      createdAt: DateTime(2026, 10, 1, 9),
+    );
+
+    testWidgets('B\'s comment says the new name', (tester) async {
+      await bIs('Bea Now');
+      await pump(
+        tester,
+        const Scaffold(body: CommentsSheet(postId: 'p')),
+        comments: [said('Bea Then')],
+      );
+      expect(find.text('Bea Now'), findsOneWidget);
+      expect(find.text('Bea Then'), findsNothing);
+    });
+
+    testWidgets('a name B has dropped gives way to the handle they hold', (tester) async {
+      await bIs('');
+      await pump(
+        tester,
+        const Scaffold(body: CommentsSheet(postId: 'p')),
+        comments: [said(_old)],
+      );
+      expect(find.text('@$_new'), findsOneWidget);
+      expect(find.text(_old), findsNothing);
+    });
+
+    testWidgets('the byline on a post says the new name', (tester) async {
+      await bIs('Bea Now');
+      await pump(
+        tester,
+        Scaffold(
+          body: PostAuthorRow(
+            author: const PostAuthor(username: _old, displayName: 'Bea Then'),
+            authorUid: 'b',
+            createdAt: DateTime(2026, 10, 1, 9),
+          ),
+        ),
+      );
+      expect(find.text('Bea Now'), findsOneWidget);
+      expect(find.text('Bea Then'), findsNothing);
+    });
+
+    testWidgets('no public profile: the stored name stands', (tester) async {
+      await pump(
+        tester,
+        const Scaffold(body: CommentsSheet(postId: 'p')),
+        comments: [said('Bea Then')],
+      );
+      expect(find.text('Bea Then'), findsOneWidget);
+    });
+
+    testWidgets('the name costs no read the handle had not made', (tester) async {
+      await bIs('Bea Now');
+      await pump(
+        tester,
+        const Scaffold(body: CommentsSheet(postId: 'p')),
+        comments: [said('Bea Then')],
+      );
+      expect(profiles.asked, ['b']);
     });
   });
 

@@ -31,7 +31,8 @@ import 'tiny_png.dart';
 
 /// A guest's Profile says "Scroll down to create your account" over the foot
 /// of the page: white, centred, its baseline 24 above the tab names, there
-/// at the top of the page and gone once it is scrolled.
+/// at the top of the page and gone once it is scrolled — always there, on a
+/// fade the page goes under, however full the page is.
 void main() {
   // The reference phone, then the two smallest the app runs on.
   const pro = (name: '13 Pro', size: Size(390, 844), top: 47.0, bottom: 34.0);
@@ -155,7 +156,13 @@ void main() {
   double namesTop(WidgetTester tester) => tester.getRect(
     find.descendant(of: find.byType(TextTabBar), matching: find.text('Home')),
   ).top;
-  Rect lastLine(WidgetTester tester) => tester.getRect(find.byType(GuestScrollHintClearOf));
+  final scrim = find.byKey(kGuestScrollHintScrimKey);
+
+  /// The foot of the page's own first screen: the last ring label, or the
+  /// "In progress" block's own foot when there are no rings.
+  double pageEnd(WidgetTester tester) => tester
+      .getRect(find.descendant(of: find.byType(ProfileScreen), matching: find.text('In progress')))
+      .bottom;
 
   group('who sees it', () {
     testWidgets('a guest, at the top of their Profile', (tester) async {
@@ -307,61 +314,111 @@ void main() {
     });
   });
 
-  // Never on top of the page's own last line. Where it would be, it is not
-  // shown — and this prints which combinations those are. They are the full
-  // pages: a guest with a milestone strip AND rings in progress, where the
-  // first screen is composed down to the foot and leaves the hint no room.
-  final hiddenOn = {
+  // It used to step aside where the page's own last line reached it: a
+  // guest with a milestone strip AND rings in progress, on these.
+  final onceHiddenOn = {
     ('SE (1st gen)', 1.235),
     ('13 Pro', 1.0),
     ('13 Pro', 1.235),
   };
-  group('never on the content above it', () {
-    testWidgets('milestones arriving after the page has settled push it out: measured again, not once', (tester) async {
+  group('always there, on a fade', () {
+    testWidgets('the fade: the background, clear to solid over 48 above the line, solid behind it', (tester) async {
+      await pump(tester);
+      expect(kGuestScrollHintScrim, 48);
+      final ctx = tester.element(words());
+      final background = GreyscaleTokens.of(ctx).background;
+      expect(background, const Color(0xFF0A0A0A));
+      final box = tester.widget<DecoratedBox>(scrim);
+      final gradient = (box.decoration as BoxDecoration).gradient! as LinearGradient;
+      expect(gradient.begin, Alignment.topCenter);
+      expect(gradient.end, Alignment.bottomCenter);
+      expect(gradient.colors, [background.withValues(alpha: 0), background, background]);
+      final at = tester.getRect(scrim);
+      final line = tester.getRect(words());
+      // Full width, down to the tab bar, and solid from the line's top.
+      expect(at.left, 0);
+      expect(at.right, 390);
+      expect(at.bottom, closeTo(tester.getRect(find.byType(TextTabBar)).top, 0.01));
+      final solidFrom = at.top + at.height * gradient.stops![1];
+      expect(solidFrom, closeTo(line.top, 0.01));
+      expect(solidFrom - at.top, closeTo(48 * figmaScale(ctx), 0.01));
+      // Painted under the words, over the page.
+      expect(find.ancestor(of: scrim, matching: find.byKey(kGuestScrollHintKey)), findsOneWidget);
+    });
+
+    testWidgets('it goes with the hint: a scrolled page has nothing over it', (tester) async {
+      await pump(tester, tasks: 4, milestones: 4);
+      expect(
+        tester.widget(find.ancestor(of: scrim, matching: find.byType(AnimatedOpacity)).first),
+        same(tester.widget(find.ancestor(of: words(), matching: find.byType(AnimatedOpacity)).first)),
+      );
+      page(tester).jumpTo(40);
+      await tester.pumpAndSettle();
+      expect(painted(tester), 0);
+      expect(scrim.hitTestable(), findsNothing);
+    });
+
+    testWidgets('milestones arriving after the page has settled push the page under it: still shown', (tester) async {
       final arrive = Completer<void>();
       await pump(tester, tasks: 1, milestones: 2, milestonesAfter: arrive.future);
-      expect(opacity(tester), 1, reason: 'no strip yet: room');
-      final before = lastLine(tester).bottom;
+      expect(opacity(tester), 1);
+      final before = pageEnd(tester);
+      final at = tester.getRect(words());
       arrive.complete();
       await tester.pumpAndSettle();
-      expect(lastLine(tester).bottom, greaterThan(before), reason: 'the strip pushed the rings down');
-      expect(lastLine(tester).bottom, greaterThan(tester.getRect(words()).top));
-      expect(opacity(tester), 0);
-      expect(painted(tester), 0);
+      expect(pageEnd(tester), greaterThan(before), reason: 'the strip pushed the rings down');
+      expect(opacity(tester), 1);
+      expect(painted(tester), 1);
+      expect(tester.getRect(words()), at, reason: 'pinned: the page moved, it did not');
     });
 
     for (final phone in [se1, se2, pro]) {
       for (final ts in sizes) {
         for (final (tasks, milestones) in [(0, 0), (1, 0), (4, 0), (0, 2), (1, 2), (4, 4)]) {
-          testWidgets('${phone.name} at $ts, $tasks in progress, $milestones milestones', (tester) async {
+          final was = tasks > 0 && milestones > 0 && onceHiddenOn.contains((phone.name, ts));
+          testWidgets(
+              '${phone.name} at $ts, $tasks in progress, $milestones milestones'
+              '${was ? ' (once hidden)' : ''}', (tester) async {
             await pump(tester, phone: phone, textScale: ts, tasks: tasks, milestones: milestones);
             expect(tester.takeException(), isNull);
+            expect(words(), findsOneWidget);
+            expect(opacity(tester), 1);
+            expect(painted(tester), 1);
             final at = tester.getRect(words());
-            final above = lastLine(tester);
-            final shown = opacity(tester) == 1;
-            final fits = above.bottom <= at.top;
-            // ignore: avoid_print
-            print('GUESTHINT ${phone.name} text $ts, $tasks in progress, $milestones milestones: '
-                'page ends ${above.bottom.toStringAsFixed(1)}, hint from ${at.top.toStringAsFixed(1)} '
-                '→ ${shown ? 'shown' : 'HIDDEN'}');
-            expect(shown, fits, reason: 'shown exactly where it stands clear');
-            expect(
-              shown,
-              !(tasks > 0 && milestones > 0 && hiddenOn.contains((phone.name, ts))),
-              reason: 'the combinations it is hidden on have changed',
-            );
-            if (shown) {
-              expect(at.top, greaterThanOrEqualTo(above.bottom));
-              expect(namesTop(tester) - baseline(tester), closeTo(kGuestScrollHintRise, 0.01));
-            } else {
-              expect(painted(tester), 0);
-            }
+            expect(namesTop(tester) - baseline(tester), closeTo(kGuestScrollHintRise, 0.01));
+            expect(at.center.dx, closeTo(phone.size.width / 2, 0.01));
             expect(at.left, greaterThanOrEqualTo(0));
             expect(at.right, lessThanOrEqualTo(phone.size.width));
+            expect(at.bottom, lessThanOrEqualTo(tester.getRect(find.byType(TextTabBar)).top));
+            // The ground under it is solid, whatever the page has there.
+            final fade = tester.getRect(scrim);
+            final gradient =
+                (tester.widget<DecoratedBox>(scrim).decoration as BoxDecoration).gradient! as LinearGradient;
+            expect(fade.top + fade.height * gradient.stops![1], closeTo(at.top, 0.01));
+            expect(fade.bottom, greaterThanOrEqualTo(at.bottom));
+            // Scrolled, it goes; back at the top, it is back.
+            if (page(tester).maxScrollExtent > kGuestScrollHintReach) {
+              page(tester).jumpTo(kGuestScrollHintReach + 1);
+              await tester.pumpAndSettle();
+              expect(painted(tester), 0);
+              page(tester).jumpTo(0);
+              await tester.pumpAndSettle();
+              expect(painted(tester), 1);
+            }
           });
         }
       }
     }
+
+    testWidgets('the once-hidden pages really do run under it', (tester) async {
+      // Otherwise the cases above prove nothing about an overlap.
+      for (final ts in [1.0, 1.235]) {
+        await pump(tester, phone: pro, textScale: ts, tasks: 4, milestones: 4);
+        final rings = find.descendant(of: find.byType(ProfileScreen), matching: find.text('Task 0'));
+        expect(tester.getRect(rings).bottom, greaterThan(tester.getRect(words()).top), reason: 'at $ts');
+        expect(opacity(tester), 1);
+      }
+    });
   });
 }
 

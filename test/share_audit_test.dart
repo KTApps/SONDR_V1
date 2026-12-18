@@ -18,6 +18,7 @@ import 'package:sondr/features/tasks/models/task.dart';
 import 'package:sondr/features/tasks/tasks_providers.dart';
 
 import 'fake_share_backend.dart';
+import 'support/audit_122.dart';
 import 'tiny_png.dart';
 
 /// What the share job must never do, each of which it once did: lose the
@@ -219,6 +220,29 @@ void main() {
     });
   });
 
+  // Audit before build 122, listed and not fixed (see the round's report).
+  // Older than the round: the friends are kept on the job before the write
+  // so a rerun reaches the same people — which is also what lets somebody
+  // who left in between back into a post that did not exist when they did.
+  group('audit 122', () {
+    test('audit 122: a share finished later goes to who my friends are then, not when it began', () async {
+      final shot = shotIn(jobDir('post-1'));
+      final backend = _FriendsNow(['me', 'a']);
+      final store = MemoryShareJobStore();
+      // Uploaded, the friends read (b among them), the post not written:
+      // the write failed, and b was unfriended before it was tried again.
+      await store.save(session(shot).copyWith(
+        step: ShareStep.uploaded,
+        audience: ['me', 'a', 'b'],
+        photos: [session(shot).photos.single.uploaded('https://x/0.jpg', postPath).copyWith(privateSaved: true)],
+      ));
+      final r = runner(backend, store: store);
+      await r.resume();
+      await until(() => backend.posts.containsKey('post-1'));
+      expect(backend.posts['post-1']!['audience'], ['me', 'a']);
+    }, skip: listedNotFixed('a resumed share writes the audience it read before the wait'));
+  });
+
   group('closed right after posting', () {
     test('the app killed after the post landed: the relaunch links the photo to its post', () async {
       final shot = shotIn(jobDir('post-1'));
@@ -357,6 +381,23 @@ void main() {
       shotTimestamp: 999,
       photos: [ShareJobPhoto(id: Photo.docId('t', 999), localPath: shot.path, isNew: true)],
     );
+
+    test('audit 122: deleting a shared milestone\'s only photo keeps the record that says it was shared', () async {
+      final db = FakeFirebaseFirestore();
+      final repo = CollagesRepository(db: db, uid: 'me');
+      final one = bandPhoto(1);
+      await repo.setCover(
+        't', 20,
+        coverUrl: 'c', thumbUrl: 'th', postId: 'post-1',
+        compose: () async => [one.id],
+        reachedAt: reached,
+      );
+      await repo.removePhoto('t', one.id);
+      final records = await repo.allCollagesFrom();
+      expect(records.map((c) => c.postId), ['post-1']);
+      expect(milestoneShare(only(records), {'post-1': _post('post-1')}), WorkShare.linked,
+          reason: 'Share is offered again while the post is live');
+    }, skip: listedNotFixed('a shared milestone left with no photos forgets its post'));
 
     test('no collage record: the share makes one, and the milestone reads as shared (audit F4)', () async {
       final db = FakeFirebaseFirestore();
@@ -597,4 +638,12 @@ class _Records implements CollagesRepository {
   Future<List<Collage>> allCollagesFrom({Source source = Source.serverAndCache}) async => records;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A backend whose friend list is whatever it is now.
+class _FriendsNow extends FakeShareBackend {
+  _FriendsNow(this.now);
+  final List<String> now;
+  @override
+  Future<List<String>> audience() async => now;
 }

@@ -16,6 +16,8 @@ import 'package:sondr/features/timer/session_store.dart';
 import 'package:sondr/features/timer/timer_controller.dart';
 import 'package:sondr/features/timer/timer_screen.dart';
 
+import 'support/audit_122.dart';
+
 /// The four ways a session's time was lost or stranded, found in the timer
 /// audit: two phones on one account, Stop offline, a session credited and
 /// then restored, and a Lock Screen Stop that beat the task list.
@@ -357,6 +359,39 @@ void main() {
       expect(server.tasks.single.totalSeconds, 3600, reason: 'added twice');
       expect(server.credits, 2, reason: 'the retry never reached the server');
     });
+  });
+
+  // Audit before build 122, listed and not fixed (see the round's report).
+  group('audit 122', () {
+    test('audit 122: a session kept after a failed sign-out save still counts the time worked after it', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(hours: 1));
+      server.ackGate = Completer<void>();
+      await expectLater(
+        timer.commitKeepingSession().timeout(const Duration(milliseconds: 50)),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(timer.clock, isNotNull, reason: 'kept, so the owner can go on');
+      server.ackGate!.complete();
+      server.ackGate = null;
+
+      // They go on for two more hours, and stop.
+      now = t0.add(const Duration(hours: 3));
+      final outcome = await timer.stop();
+      expect(outcome.loggedSeconds, 3 * 3600);
+      expect(server.tasks.single.totalSeconds, 3 * 3600);
+    }, skip: listedNotFixed('time after a kept, already-credited session is dropped'));
+
+    test('audit 122: a paused session stopped the next day goes on the day it was worked', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(hours: 2));
+      await timer.pause();
+      now = t0.add(const Duration(days: 1));
+      await timer.stop();
+      expect(server.tasks.single.secondsByDay.keys.single, DayKey.of(t0));
+    }, skip: listedNotFixed('a paused session is credited to the day Stop was tapped'));
   });
 
   group('a session credited and then restored', () {

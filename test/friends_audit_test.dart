@@ -11,6 +11,8 @@ import 'package:sondr/features/friends/models/friendship.dart';
 import 'package:sondr/features/notifications/notifications_repository.dart';
 import 'package:sondr/features/profile/friend_mirror.dart';
 
+import 'support/audit_122.dart';
+
 /// Two writes the rules refused whole, from the audit of build 117.
 ///
 /// The fake Firestore here evaluates no rules, so these pin down WHAT the
@@ -293,6 +295,30 @@ void main() {
       expect(content.reads, 0);
       expect(content.writes, 0);
     });
+
+    // Audit before build 122, listed and not fixed (see the round's report).
+    // Both need either a record of ended friendships on the server, or a
+    // decision that a comment never follows its post to somebody who is not
+    // my friend. Unskip to see them fail.
+    const firstRunComments = 'the first run on a phone knows nobody who left';
+
+    test('audit 122: first run, a comment pruned of an ex-friend does not follow its post back to them', () async {
+      // I unfriended 'ex' on another phone, long ago: out of my comment,
+      // still in a's post. Nothing is stored on this phone.
+      content.others['posts/x'] = [me, 'a', 'ex'];
+      content.comments['posts/x/comments/c'] = ('posts/x', [me, 'a']);
+      server = {'a'};
+      await build().reconcile({'a'});
+      expect(content.comments['posts/x/comments/c']!.$2, [me, 'a']);
+    }, skip: listedNotFixed(firstRunComments));
+
+    test('audit 122: first run, somebody who unfriended me before this build leaves my comments too', () async {
+      content.others['posts/x'] = [me, 'a', 'gone'];
+      content.comments['posts/x/comments/c'] = ('posts/x', [me, 'a', 'gone']);
+      server = {'a'};
+      await build().reconcile({'a'});
+      expect(content.comments['posts/x/comments/c']!.$2, [me, 'a']);
+    }, skip: listedNotFixed(firstRunComments));
 
     test('stored per account: one account never acts on another\'s list',
         () async {

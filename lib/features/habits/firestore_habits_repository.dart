@@ -166,6 +166,17 @@ class FirestoreHabitsRepository implements HabitsRepository {
     return _stateOf(live, days);
   }
 
+  /// Midnight, with the app open: the day that has just ended is read once
+  /// more (another phone may have ticked it), and today's document is
+  /// begun. The rest of the history is the one already held.
+  @override
+  Future<HabitsState> rollOver() async {
+    final live = await _readLive();
+    final days = await _readDays();
+    await _syncToday(live, days);
+    return _stateOf(live, days);
+  }
+
   @override
   Future<HabitsState> toggle(String habitId) async {
     final live = await _readLive();

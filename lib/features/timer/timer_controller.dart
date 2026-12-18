@@ -22,6 +22,7 @@ class TimerState {
     this.sessionElapsed = Duration.zero,
     this.stopping = false,
     this.sessionKey,
+    this.creditedSeconds = 0,
   });
 
   final TimerStatus status;
@@ -29,7 +30,15 @@ class TimerState {
 
   /// The key the session will be credited under ([Task.sessionKey] of its
   /// start), or null with no session.
+  ///
+  /// For a session part of which is already credited (kept after a save
+  /// that was not confirmed), the key of the part that is not; see
+  /// [SessionClock.creditKey].
   final String? sessionKey;
+
+  /// The seconds of [sessionElapsed] already credited under an earlier
+  /// key, and so already in the task's own figures.
+  final int creditedSeconds;
 
   /// Stop has been pressed and the session is being credited; it is gone
   /// once that lands.
@@ -55,6 +64,7 @@ class TimerState {
       sessionElapsed: sessionElapsed ?? this.sessionElapsed,
       stopping: stopping ?? this.stopping,
       sessionKey: sessionKey,
+      creditedSeconds: creditedSeconds,
     );
   }
 
@@ -69,7 +79,8 @@ class TimerState {
   int pendingSecondsFor(Task? task) {
     final key = sessionKey;
     if (task == null || key == null || task.hasCredited(key)) return 0;
-    return sessionElapsed.inSeconds;
+    final pending = sessionElapsed.inSeconds - creditedSeconds;
+    return pending < 0 ? 0 : pending;
   }
 }
 
@@ -108,6 +119,10 @@ class TimerController extends Notifier<TimerState> {
   /// that went out before the discard began and came back after it ended.
   bool _discarding = false;
   int _discards = 0;
+
+  /// The sessions this process has ended, by the instant each started.
+  /// [PrefsSessionStore] remembers the last one across launches.
+  final Set<int> _ended = {};
 
   /// The write that is on its way, if one is.
   ///
@@ -216,7 +231,9 @@ class TimerController extends Notifier<TimerState> {
       if (!ref.mounted) return;
       final task = tasks.where((t) => t.id == taskId).firstOrNull;
       if (task == null) return;
-      if (!task.hasCredited(Task.sessionKey(restored.startedAt))) return;
+      // The part still owed, which for a session kept after an unconfirmed
+      // save is not the part the task already has.
+      if (!task.hasCredited(restored.creditKey)) return;
       // Only the session that was restored, and not one being stopped.
       if (_stopping || _clock?.startedAt != restored.startedAt) return;
       await discard();
@@ -248,6 +265,20 @@ class TimerController extends Notifier<TimerState> {
     // A session being thrown away, or thrown away since the read went
     // out, is not one to take back.
     if (_discarding || discards != _discards) return;
+    // Stop wins. A Lock Screen Pause or Resume that read the session
+    // before Stop cleared it writes it back afterwards, changed: a session
+    // that has been stopped is never taken back, it is cleared again.
+    if (_ended.contains(found.startedAt.millisecondsSinceEpoch)) {
+      final mine = _clock;
+      if (mine == null) {
+        await _store.clear();
+      } else {
+        // A new session has started since; it is the one that is stored.
+        _written = null;
+        _publish();
+      }
+      return;
+    }
     final current = _clock;
     if (current != null && found.encode() == current.encode()) return;
     _clock = found;
@@ -340,6 +371,7 @@ class TimerController extends Notifier<TimerState> {
             pausedTotal: clock.pausedTotal,
             pausedAt: clock.pausedAt,
             pauses: clock.pauses,
+            creditedUntil: clock.creditedUntil,
             taskId: clock.taskId,
             taskName: clock.taskName,
             taskSecondsBefore: clock.taskSecondsBefore,
@@ -406,7 +438,8 @@ class TimerController extends Notifier<TimerState> {
       status: _clock!.isPaused ? TimerStatus.paused : TimerStatus.running,
       sessionElapsed: _clock!.elapsedAt(_now()),
       stopping: _stopping,
-      sessionKey: Task.sessionKey(_clock!.startedAt),
+      sessionKey: _clock!.creditKey,
+      creditedSeconds: _clock!.creditedSeconds,
     );
   }
 
@@ -493,21 +526,67 @@ class TimerController extends Notifier<TimerState> {
     var totalSeconds = 0;
     if (task != null && seconds > 0) {
       final before = task.milestonesReached;
-      await ref
-          .read(tasksProvider.notifier)
-          .logSeconds(
-            task.id,
-            seconds,
-            // The day the work ended on. A session corrected the next
-            // morning to "I stopped at 11 last night" belongs to
-            // yesterday, not to the day somebody noticed.
-            endedAt ?? _now(),
-            // Keyed, so a credit that was queued offline and retried
-            // after the app re-read the list is written again rather
-            // than added again.
-            session: clock == null ? null : Task.sessionKey(clock.startedAt),
-            confirmed: confirmed,
-          );
+      final tasks = ref.read(tasksProvider.notifier);
+      // The moment the work ended. A session corrected the next morning
+      // to "I stopped at 11 last night" ends last night.
+      final end = endedAt ?? _now();
+      if (clock == null) {
+        await tasks.logSeconds(task.id, seconds, end, confirmed: confirmed);
+      } else {
+        // Each running stretch goes on the day it ran on, split at
+        // midnight — not all on the day of the Stop, which put a session
+        // paused overnight on the wrong day.
+        //
+        // Keyed, so a credit that was queued offline and retried after
+        // the app re-read the list is written again rather than added
+        // again. A session kept after a save nobody confirmed has part of
+        // itself credited already: those parts are skipped (or made good,
+        // if the server refused one), and what was worked since is
+        // credited as a part of its own, under its own key.
+        Task? held() => ref
+            .read(tasksProvider)
+            .value
+            ?.where((t) => t.id == task.id)
+            .firstOrNull;
+        DateTime? from;
+        DateTime? before;
+        for (final until in clock.creditedUntil) {
+          if (!until.isBefore(end)) break;
+          final key = clock.creditKeyFrom(from);
+          if (held()?.hasCredited(key) != true) {
+            await tasks.logSeconds(
+              task.id,
+              0,
+              until,
+              days: clock.secondsByDay(from: from, end: until),
+              session: key,
+              confirmed: confirmed,
+            );
+          }
+          before = from;
+          from = until;
+        }
+        var days = clock.secondsByDay(from: from, end: end);
+        var key = clock.creditKeyFrom(from);
+        if (days.isEmpty && from != null) {
+          // Nothing worked since the last credit: this is that credit
+          // again, which adds nothing and waits for the server to have it.
+          days = clock.secondsByDay(from: before, end: from);
+          key = clock.creditKeyFrom(before);
+        }
+        await tasks.logSeconds(
+          task.id,
+          0,
+          end,
+          days: days,
+          session: key,
+          confirmed: confirmed,
+          // Remembered the moment the credit is made, not when it is
+          // confirmed: the wait for the server may never end, and the
+          // credit is in the list and the queue either way.
+          applied: confirmed ? () => _creditedUntil(end) : null,
+        );
+      }
       final updated = ref
           .read(tasksProvider)
           .value
@@ -541,6 +620,14 @@ class TimerController extends Notifier<TimerState> {
     );
   }
 
+  /// Note that the session is credited as far as [end], and is still here.
+  void _creditedUntil(DateTime end) {
+    final clock = _clock;
+    if (clock == null) return;
+    _clock = clock.copyWith(creditedUntil: [...clock.creditedUntil, end]);
+    _publish();
+  }
+
   /// Take the session away.
   ///
   /// The card first, then the stored copy, then this process's memory of
@@ -552,6 +639,8 @@ class TimerController extends Notifier<TimerState> {
     _discarding = true;
     try {
       _ticker?.cancel();
+      final ending = _clock?.startedAt.millisecondsSinceEpoch;
+      if (ending != null) _ended.add(ending);
       _clock = null;
       _written = null;
       await _card.clear();
@@ -615,6 +704,25 @@ class StopOutcome {
   /// a kept photo as its [Photo.cumulativeSeconds] (the collage band key). 0 when
   /// no task was credited.
   final int totalSeconds;
+
+  /// The task's cumulative seconds as [hours]' milestone was crossed.
+  ///
+  /// One session can cross two. The last one is where the session ended,
+  /// so it carries the real total; an earlier one was passed on the way,
+  /// at exactly its own hours — it used to be celebrated and posted with
+  /// the later one's total.
+  int totalSecondsAt(int hours) => milestones.isEmpty || hours == milestones.last
+      ? totalSeconds
+      : hours * 3600;
+
+  /// [totalSecondsAt] in whole hours, floored like [totalHours].
+  int totalHoursAt(int hours) => totalSecondsAt(hours) ~/ 3600;
+
+  /// How much of this session had been worked when [hours] was crossed.
+  int sessionSecondsAt(int hours) {
+    final at = loggedSeconds - (totalSeconds - totalSecondsAt(hours));
+    return at < 0 ? 0 : at;
+  }
 
   bool get reachedMilestone => milestones.isNotEmpty;
 }

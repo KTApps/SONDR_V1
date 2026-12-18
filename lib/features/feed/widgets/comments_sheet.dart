@@ -495,7 +495,7 @@ class _CommentTile extends ConsumerWidget {
     // the one they held when they wrote this.
     final author = PostAuthor(
       username: liveHandle(ref, comment.authorUid, comment.author.username),
-      displayName: comment.author.displayName,
+      displayName: liveName(ref, comment.authorUid, comment.author.displayName),
     );
     final initial = author.label.isNotEmpty
         ? author.label[0].toUpperCase()

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../../core/utils/date.dart';
+
 /// How long a session may run before the app asks whether it is real, and
 /// how much further it must run before it asks again.
 ///
@@ -28,6 +30,7 @@ class SessionClock {
     this.taskSecondsBefore = 0,
     this.confirmedAt = Duration.zero,
     this.pauses = const [],
+    this.creditedUntil = const [],
   });
 
   /// When Start was first pressed.
@@ -73,6 +76,39 @@ class SessionClock {
   /// did not has paused time with no place on the clock; see
   /// [loggedUntil].
   final List<PauseSpan> pauses;
+
+  /// Where each part of this session already credited to its task ended,
+  /// oldest first. Empty for nearly every session: a session is credited
+  /// once, at Stop, and is gone.
+  ///
+  /// "Stop and sign out" credits the session and KEEPS it when the server
+  /// does not answer, so the owner can try again. The time up to that
+  /// moment is then on the task (in the list and in Firestore's queue)
+  /// under the session's key, and a later Stop under the same key added
+  /// nothing: everything worked after the failed save was dropped while
+  /// the app said it was logged. So the session remembers how far it has
+  /// been credited, and what comes after is credited as a part of its own
+  /// (see [creditKey]).
+  final List<DateTime> creditedUntil;
+
+  /// The key the part of the session not yet credited goes under: the
+  /// session's own (the instant it started) until some of it has been
+  /// credited, and after that one that also names where the last credit
+  /// ended.
+  String get creditKey => creditKeyFrom(creditedUntil.lastOrNull);
+
+  /// The key of the part of the session that begins at [from]; null is the
+  /// session's start.
+  String creditKeyFrom(DateTime? from) {
+    final base = '${startedAt.millisecondsSinceEpoch}';
+    return from == null ? base : '$base+${from.millisecondsSinceEpoch}';
+  }
+
+  /// The seconds already credited, as [creditedUntil] has it.
+  int get creditedSeconds {
+    final last = creditedUntil.lastOrNull;
+    return last == null ? 0 : loggedUntil(last).inSeconds;
+  }
 
   bool get isPaused => pausedAt != null;
 
@@ -133,6 +169,7 @@ class SessionClock {
     int? taskSecondsBefore,
     Duration? confirmedAt,
     List<PauseSpan>? pauses,
+    List<DateTime>? creditedUntil,
   }) => SessionClock(
     startedAt: startedAt,
     pausedTotal: pausedTotal ?? this.pausedTotal,
@@ -142,6 +179,7 @@ class SessionClock {
     taskSecondsBefore: taskSecondsBefore ?? this.taskSecondsBefore,
     confirmedAt: confirmedAt ?? this.confirmedAt,
     pauses: pauses ?? this.pauses,
+    creditedUntil: creditedUntil ?? this.creditedUntil,
   );
 
   /// The time logged if the session ended at [end].
@@ -179,6 +217,82 @@ class SessionClock {
     return end.difference(since);
   }
 
+  /// The stretches the session was actually running, up to [end], oldest
+  /// first.
+  ///
+  /// Paused time with no place on the clock (see [loggedUntil]) is taken
+  /// off the end: it cannot be shown to have happened anywhere else.
+  List<(DateTime, DateTime)> _runningUntil(DateTime end) {
+    final gaps = <(DateTime, DateTime)>[
+      for (final p in pauses) (p.from, p.to),
+      if (pausedAt != null && pausedAt!.isBefore(end)) (pausedAt!, end),
+    ]..sort((a, b) => a.$1.compareTo(b.$1));
+    final spans = <(DateTime, DateTime)>[];
+    var cursor = startedAt;
+    var placed = Duration.zero;
+    for (final p in pauses) {
+      placed += p.length;
+    }
+    for (final (from, to) in gaps) {
+      if (!cursor.isBefore(end)) break;
+      if (from.isAfter(cursor)) {
+        spans.add((cursor, from.isBefore(end) ? from : end));
+      }
+      if (to.isAfter(cursor)) cursor = to;
+    }
+    if (cursor.isBefore(end)) spans.add((cursor, end));
+
+    var unplaced = pausedTotal - placed;
+    while (unplaced > Duration.zero && spans.isNotEmpty) {
+      final (from, to) = spans.removeLast();
+      final length = to.difference(from);
+      if (length > unplaced) {
+        spans.add((from, to.subtract(unplaced)));
+        break;
+      }
+      unplaced -= length;
+    }
+    return spans;
+  }
+
+  /// The seconds the session ran on each calendar day, between [from] (its
+  /// start when null) and [end], keyed by [DayKey], oldest day first.
+  ///
+  /// A session is credited to the days it was worked on, not the day
+  /// somebody stopped it: one paused at 11 at night and stopped the next
+  /// morning belongs to last night, and one that ran through midnight
+  /// belongs to both days, split at midnight. Days are the phone's local
+  /// ones, in the time zone it is in when this is asked.
+  ///
+  /// Adds up to the whole seconds the stretch ran for; the fraction each
+  /// day leaves over goes to the last day.
+  Map<String, int> secondsByDay({DateTime? from, required DateTime end}) {
+    final ms = <String, int>{};
+    for (var (a, b) in _runningUntil(end)) {
+      if (from != null && a.isBefore(from)) a = from;
+      while (a.isBefore(b)) {
+        final local = a.toLocal();
+        final midnight = DateTime(local.year, local.month, local.day + 1);
+        final stop = midnight.isBefore(b) ? midnight : b;
+        final key = DayKey.of(local);
+        ms[key] = (ms[key] ?? 0) + stop.difference(a).inMilliseconds;
+        a = stop;
+      }
+    }
+    if (ms.isEmpty) return const {};
+    final total = ms.values.fold<int>(0, (a, v) => a + v) ~/ 1000;
+    final days = <String, int>{
+      for (final e in ms.entries)
+        if (e.value >= 1000) e.key: e.value ~/ 1000,
+    };
+    final short = total - days.values.fold<int>(0, (a, v) => a + v);
+    if (short > 0) {
+      final last = ms.keys.last;
+      days[last] = (days[last] ?? 0) + short;
+    }
+    return days;
+  }
+
   Map<String, dynamic> toMap() => {
     'startedAt': startedAt.millisecondsSinceEpoch,
     'pausedMs': pausedTotal.inMilliseconds,
@@ -188,6 +302,8 @@ class SessionClock {
     if (taskSecondsBefore > 0) 'taskSecondsBefore': taskSecondsBefore,
     if (confirmedAt > Duration.zero) 'confirmedMs': confirmedAt.inMilliseconds,
     if (pauses.isNotEmpty) 'pauses': [for (final p in pauses) p.toList()],
+    if (creditedUntil.isNotEmpty)
+      'credited': [for (final t in creditedUntil) t.millisecondsSinceEpoch],
   };
 
   static SessionClock? fromMap(Map<String, dynamic>? map) {
@@ -216,6 +332,11 @@ class SessionClock {
       pauses: [
         if (map['pauses'] case final List<dynamic> spans)
           for (final span in spans) ?PauseSpan.fromList(span),
+      ],
+      creditedUntil: [
+        if (map['credited'] case final List<dynamic> ends)
+          for (final end in ends)
+            if (end is int) DateTime.fromMillisecondsSinceEpoch(end),
       ],
     );
   }

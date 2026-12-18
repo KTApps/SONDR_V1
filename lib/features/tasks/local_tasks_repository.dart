@@ -93,6 +93,13 @@ class LocalTasksRepository implements TasksRepository, TaskFieldWrites {
   );
 
   @override
+  Future<void> creditDays(
+    String taskId, {
+    required Map<String, int> days,
+    String? session,
+  }) => WholeTaskWrites(this).creditDays(taskId, days: days, session: session);
+
+  @override
   Future<void> forgetCredits(String taskId, List<String> sessions) async {}
 
   @override

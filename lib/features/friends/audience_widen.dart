@@ -7,6 +7,7 @@ import 'package:shared_preferences_foundation/shared_preferences_foundation.dart
 import '../timer/session_store.dart' show kSessionAppGroup;
 import 'content_prune.dart';
 import 'friends_repository.dart';
+import 'models/friendship.dart';
 
 /// Letting a new friend into what was posted before they were one.
 ///
@@ -60,9 +61,10 @@ class AudienceWidener {
 
   /// The same, answering whether it is DONE: false when something that may
   /// work next time did not go through (a read that failed, a write the
-  /// network dropped). A post that can no longer be read and a write the
-  /// rules refuse are not that — they will be refused next time too — so
-  /// they are skipped and the run still counts.
+  /// network dropped, a write the rules refused). A post that can no
+  /// longer be read is not that — its author has taken me out of it, and
+  /// the comment under it has nowhere to follow — so it is skipped and
+  /// the run still counts.
   Future<bool> widen(Set<String> others) async {
     try {
       return await _widen(others);
@@ -131,8 +133,16 @@ class AudienceWidener {
 
   /// Write [chunk]; one failure never ends the run. A chunk the rules
   /// refuse is tried again one document at a time, so the one that cannot
-  /// go does not hold back the others. Anything else — the network — is
-  /// left for the next run. Answers whether nothing is left to retry.
+  /// go does not hold back the others. Answers whether nothing is left to
+  /// retry — which is only when every document went through, or is gone.
+  ///
+  /// A write the rules REFUSED is not done. It used to count as done
+  /// ("refused today is refused tomorrow"), and after three in a row the
+  /// rest of the chunk was not even tried — yet the run was recorded as
+  /// finished, so nothing ever came back for them. Most refusals are not
+  /// permanent: a post whose audience moved between the read and the
+  /// write, a friendship the server had not caught up with. So they are
+  /// left as a difference for the next launch.
   Future<bool> _each<T>(
     List<T> chunk,
     Future<void> Function(List<T>) write,
@@ -143,8 +153,8 @@ class AudienceWidener {
     } catch (e) {
       debugPrint('SONDR audience widen chunk error: ${e.runtimeType}');
       if (!_refused(e)) return false;
+      if (chunk.length == 1) return _gone(e);
     }
-    if (chunk.length == 1) return true;
     var done = true;
     var refusedInARow = 0;
     for (final one in chunk) {
@@ -152,14 +162,18 @@ class AudienceWidener {
         await write([one]);
         refusedInARow = 0;
       } catch (e) {
-        if (!_refused(e)) done = false;
+        if (!_gone(e)) done = false;
         // Refused again and again is one refusal for all of them (a
-        // friendship that has gone): stop paying for more of it.
-        if (++refusedInARow >= 3) break;
+        // friendship that has gone): stop paying for more of it now —
+        // and say it is not finished, because the rest were never tried.
+        if (_refused(e) && ++refusedInARow >= 3) return false;
       }
     }
     return done;
   }
+
+  /// The document is not there any more: nothing to come back for.
+  static bool _gone(Object e) => e is FirebaseException && e.code == 'not-found';
 
   /// A refusal that will be the same next time: the rules said no, or the
   /// document is gone.
@@ -368,10 +382,15 @@ class AudienceReconciler {
     required this.confirmed,
     required this.widener,
     required this.pruner,
+    this.ended,
   });
 
   final String uid;
   final FriendSetStore store;
+
+  /// The server's record of who left, acted on before anything else — it
+  /// is what a phone with nothing stored has instead of a memory.
+  final EndedFriendships? ended;
 
   /// My accepted friends, read from the SERVER — it throws rather than
   /// answer from the cache. An offline launch can show an empty friend
@@ -389,6 +408,14 @@ class AudienceReconciler {
   /// throws.
   Future<void> reconcile(Set<String> seen) {
     final run = _tail.then((_) async {
+      // First, and whether or not the list has changed: the list on this
+      // phone can be exactly right and still know nothing of somebody who
+      // left before the phone was set up.
+      try {
+        await ended?.run();
+      } catch (e) {
+        debugPrint('SONDR ended friendships error: ${e.runtimeType}');
+      }
       try {
         await _run(seen);
       } catch (e) {
@@ -465,6 +492,193 @@ class AudienceReconciler {
       }
     }
   }
+}
+
+/// Taking out whoever the SERVER says I was friends with and am not.
+///
+/// The reconcile above works from the friend list this phone saved last
+/// time, so a phone with nothing saved — a new one, a reinstall — knew
+/// nobody who had left: somebody unfriended on the old phone stayed in my
+/// comments under a mutual friend's posts, and one I had pruned could be
+/// brought back by the comment following its post. `endedFriendships` is
+/// the memory a phone does not have: one record per pair whose friendship
+/// was deleted, written by a Cloud Function, readable by the two of them.
+///
+/// For each record naming somebody who is not my friend NOW: they go into
+/// the "former" set (so no comment follows a post back to them), then out
+/// of every post and comment of mine, in the pruner's chunks. What has
+/// been handled is remembered per account, by the record's own time, and
+/// only once the server has taken every write — so a launch with nothing
+/// new costs the one small query, a failure is tried again, and a pair
+/// who ended twice are handled twice.
+///
+/// Before the function and its rule are deployed the query is refused;
+/// that, like being offline, is nothing to do and nothing to report.
+class EndedFriendships {
+  EndedFriendships({
+    required this.uid,
+    required this.source,
+    required this.handled,
+    required this.friendSets,
+    required this.confirmed,
+    required this.pruner,
+  });
+
+  final String uid;
+  final EndedFriendshipsSource source;
+  final EndedHandledStore handled;
+  final FriendSetStore friendSets;
+
+  /// My accepted friends from the SERVER (see [AudienceReconciler.confirmed]).
+  /// A record can outlive its ending for a moment — the two are friends
+  /// again and the function has not yet removed it — and a current friend
+  /// is never pruned on its say-so.
+  final Future<Set<String>> Function() confirmed;
+
+  final ContentPruner pruner;
+
+  /// Answers whether nothing is left to do. Never throws.
+  Future<bool> run() async {
+    try {
+      return await _run();
+    } catch (e) {
+      debugPrint('SONDR ended friendships run error: ${e.runtimeType}');
+      return false;
+    }
+  }
+
+  Future<bool> _run() async {
+    final Map<String, int> records;
+    try {
+      records = await source.ended();
+    } catch (e) {
+      // Not deployed yet (refused), or no network.
+      debugPrint('SONDR ended friendships read error: ${e.runtimeType}');
+      return false;
+    }
+    if (records.isEmpty) return true;
+
+    final done = await handled.handled(uid);
+    final todo = {
+      for (final e in records.entries)
+        if (e.key.isNotEmpty && e.key != uid && done[e.key] != e.value)
+          e.key: e.value,
+    };
+    if (todo.isEmpty) return true;
+
+    final friends = await confirmed();
+    todo.removeWhere((other, _) => friends.contains(other));
+    if (todo.isEmpty) return true;
+
+    // Written down before anything is pruned, as the reconcile does: the
+    // widener must never bring a comment back to one of these meanwhile.
+    final former = await friendSets.former(uid);
+    if (!former.containsAll(todo.keys)) {
+      await friendSets.saveFormer(uid, {...former, ...todo.keys});
+    }
+
+    var all = true;
+    for (final e in todo.entries) {
+      try {
+        await pruner.pruneMyContentFor(e.key);
+        done[e.key] = e.value;
+        await handled.saveHandled(uid, done);
+      } catch (err) {
+        debugPrint('SONDR ended friendships prune error: ${err.runtimeType}');
+        all = false;
+      }
+    }
+    return all;
+  }
+}
+
+/// Where the records come from.
+abstract class EndedFriendshipsSource {
+  /// The other person in each of my ended friendships, and when it ended
+  /// (ms since epoch). Throws when it cannot be read.
+  Future<Map<String, int>> ended();
+}
+
+class FirestoreEndedFriendships implements EndedFriendshipsSource {
+  FirestoreEndedFriendships({required this.db, required this.uid});
+
+  final FirebaseFirestore db;
+  final String uid;
+
+  static const String collection = 'endedFriendships';
+
+  @override
+  Future<Map<String, int>> ended() async {
+    // The one query the rule can prove: it grants on `users`, so this
+    // filter is what makes the list readable at all. Never a get() by
+    // pair id — a record that does not exist is refused, not empty.
+    final snap = await db
+        .collection(collection)
+        .where('users', arrayContains: uid)
+        .get();
+    final out = <String, int>{};
+    for (final d in snap.docs) {
+      final users = d.data()['users'];
+      if (users is! List || users.length != 2 || !users.contains(uid)) continue;
+      final other = users.firstWhere((u) => u != uid, orElse: () => null);
+      if (other is! String || other.isEmpty) continue;
+      // The id is the pair's, as everywhere else; a record under any
+      // other name is not one of these.
+      if (d.id != Friendship.pairId(uid, other)) continue;
+      final at = d.data()['endedAt'];
+      out[other] = at is Timestamp ? at.millisecondsSinceEpoch : 0;
+    }
+    return out;
+  }
+}
+
+/// Which records this phone has already acted on, per account.
+abstract class EndedHandledStore {
+  /// Other uid → the `endedAt` that was handled.
+  Future<Map<String, int>> handled(String uid);
+  Future<void> saveHandled(String uid, Map<String, int> handled);
+}
+
+/// [EndedHandledStore] in the App Group container, beside the friend sets.
+class PrefsEndedHandledStore implements EndedHandledStore {
+  PrefsEndedHandledStore({SharedPreferencesAsync? prefs}) : _given = prefs;
+
+  final SharedPreferencesAsync? _given;
+
+  late final SharedPreferencesAsync _prefs =
+      _given ??
+      SharedPreferencesAsync(
+        options: SharedPreferencesAsyncFoundationOptions(
+          suiteName: kSessionAppGroup,
+        ),
+      );
+
+  static String keyFor(String uid) => 'sondr.endedHandled.$uid';
+
+  @override
+  Future<Map<String, int>> handled(String uid) async {
+    try {
+      final out = <String, int>{};
+      for (final line in await _prefs.getStringList(keyFor(uid)) ?? const <String>[]) {
+        // "<endedAt> <uid>": the time first, so a uid may hold anything.
+        final cut = line.indexOf(' ');
+        final at = cut <= 0 ? null : int.tryParse(line.substring(0, cut));
+        if (at == null || cut + 1 >= line.length) continue;
+        out[line.substring(cut + 1)] = at;
+      }
+      return out;
+    } catch (e) {
+      // Unreadable is "nothing handled": done again, which changes nothing.
+      debugPrint('SONDR ended handled read error: ${e.runtimeType}');
+      return {};
+    }
+  }
+
+  @override
+  Future<void> saveHandled(String uid, Map<String, int> handled) =>
+      _prefs.setStringList(keyFor(uid), [
+        for (final e in handled.entries) '${e.value} ${e.key}',
+      ]..sort());
 }
 
 /// Run the reconcile against the friend list as it is now seen. Called at

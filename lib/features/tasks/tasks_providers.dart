@@ -147,19 +147,34 @@ class TasksController extends AsyncNotifier<List<Task>> {
   /// write is left to land when it can: offline, an acknowledgement never
   /// comes, and a Stop that waited for one never finished. A failure is
   /// then caught here and the list re-read to say what is true.
+  ///
+  /// [days] is the same seconds split over the calendar days they were
+  /// worked on (by `DayKey`), for a session that did not all happen on
+  /// [when]'s day; it replaces [seconds] and [when]'s day when given.
+  ///
+  /// [applied] is called once the credit is in the list and on its way —
+  /// before any wait for the server, and not at all for a session already
+  /// credited.
   Future<void> logSeconds(
     String taskId,
     int seconds,
     DateTime when, {
     String? session,
     bool confirmed = true,
+    Map<String, int>? days,
+    void Function()? applied,
   }) async {
+    final byDay = <String, int>{
+      for (final e in (days ?? {DayKey.of(when): seconds}).entries)
+        if (e.value > 0) e.key: e.value,
+    };
+    seconds = byDay.values.fold<int>(0, (a, s) => a + s);
     if (seconds <= 0) return;
     final current = state.value ?? await _repo.fetchAll();
     final task = current.where((t) => t.id == taskId).firstOrNull;
     if (task == null) return;
     final writes = _writes;
-    final day = DayKey.of(when);
+    final day = byDay.keys.last;
     final already = session != null && task.hasCredited(session);
 
     final Future<void> write;
@@ -170,18 +185,21 @@ class TasksController extends AsyncNotifier<List<Task>> {
       // acknowledged in order.
       write = writes.credit(taskId, day: day, seconds: 0, session: session);
     } else {
-      final credited = session == null
-          ? task.addingSeconds(seconds, when)
-          : task.crediting(session, seconds, when);
+      var credited = task;
+      if (session == null) {
+        for (final e in byDay.entries) {
+          credited = credited.addingSeconds(e.value, DayKey.parse(e.key));
+        }
+      } else {
+        credited = task.creditingDays(session, byDay);
+      }
       state = AsyncData([
         for (final t in current) t.id == taskId ? credited : t,
       ]);
-      write = writes.credit(
-        taskId,
-        day: day,
-        seconds: seconds,
-        session: session,
-      );
+      write = byDay.length == 1
+          ? writes.credit(taskId, day: day, seconds: seconds, session: session)
+          : writes.creditDays(taskId, days: byDay, session: session);
+      applied?.call();
       // The task remembers only its latest credits; the server's list is
       // only ever added to, so what fell out here is taken out there.
       final dropped = [
@@ -201,7 +219,11 @@ class TasksController extends AsyncNotifier<List<Task>> {
         ? null
         : SessionRecord(
             taskId: taskId,
-            at: int.tryParse(session ?? '') ?? when.millisecondsSinceEpoch,
+            // A later part of a session (see `SessionClock.creditKey`) is
+            // keyed by where it began, after the '+'.
+            at:
+                int.tryParse((session ?? '').split('+').last) ??
+                when.millisecondsSinceEpoch,
             seconds: seconds,
           );
     final log = ref.read(sessionLogProvider);

@@ -8,10 +8,15 @@ import '../../shared/legal.dart';
 
 /// What creating an account agrees to.
 ///
-/// Required by the App Store wherever an account is created, and this screen
-/// is the only place one is — both of its buttons lead to a sign-up. It sits
-/// UNDER the buttons so that adding it moved nothing: every element above it
-/// is where it was, and the sentence is the last thing on the page.
+/// Required by the App Store wherever an account is created: the guest's
+/// block on Profile, whose Apple button makes one on the spot, and the auth
+/// screen, in both of its modes — "Sign in with Apple" makes an account for
+/// somebody who has none, whichever mode the form above it is in. It sits
+/// UNDER every action so that adding it moved nothing: every element above
+/// it is where it was, and the sentence is the last thing in the stack.
+///
+/// "By continuing", not "by creating an account": it stands under Create
+/// account and under Continue with Apple alike, and has to be true of both.
 ///
 /// ONE paragraph, one run of type: the two linked phrases differ from the
 /// sentence in colour and nothing else. They used to be [WidgetSpan]s, and a
@@ -28,10 +33,10 @@ class TermsNotice extends ConsumerStatefulWidget {
   const TermsNotice({super.key});
 
   /// The sentence, in one place, so the test can pin the words.
-  static const String lead = 'By creating an account, you agree to the ';
+  static const String lead = 'By continuing, you agree to the ';
   static const String joiner = ' and ';
-  static const String terms = 'terms';
-  static const String privacy = 'privacy policy';
+  static const String terms = 'Terms';
+  static const String privacy = 'Privacy Policy';
 
   @override
   ConsumerState<TermsNotice> createState() => _TermsNoticeState();

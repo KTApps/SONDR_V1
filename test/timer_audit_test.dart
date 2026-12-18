@@ -146,6 +146,25 @@ class _Server implements TasksRepository, TaskFieldWrites {
   }
 
   @override
+  Future<void> creditDays(
+    String taskId, {
+    required Map<String, int> days,
+    String? session,
+  }) async {
+    final doc = docs[taskId];
+    if (doc == null) throw StateError('not-found');
+    credits++;
+    final byDay = Map<String, dynamic>.from(doc['secondsByDay'] as Map? ?? {});
+    for (final e in days.entries) {
+      if (e.value > 0) byDay[e.key] = ((byDay[e.key] as int?) ?? 0) + e.value;
+    }
+    final seen = [...(doc['creditedSessions'] as List? ?? const [])];
+    if (session != null && !seen.contains(session)) seen.add(session);
+    docs[taskId] = {...doc, 'secondsByDay': byDay, 'creditedSessions': seen};
+    if (ackGate != null) await ackGate!.future;
+  }
+
+  @override
   Future<void> forgetCredits(String taskId, List<String> sessions) async {
     final doc = docs[taskId];
     if (doc == null) return;
@@ -359,6 +378,127 @@ void main() {
     });
   });
 
+  // Audit before build 122, listed and not fixed (see the round's report).
+  group('audit 122', () {
+    test('audit 122: a session kept after a failed sign-out save still counts the time worked after it', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(hours: 1));
+      server.ackGate = Completer<void>();
+      await expectLater(
+        timer.commitKeepingSession().timeout(const Duration(milliseconds: 50)),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(timer.clock, isNotNull, reason: 'kept, so the owner can go on');
+      server.ackGate!.complete();
+      server.ackGate = null;
+
+      // They go on for two more hours, and stop.
+      now = t0.add(const Duration(hours: 3));
+      final outcome = await timer.stop();
+      expect(outcome.loggedSeconds, 3 * 3600);
+      expect(server.tasks.single.totalSeconds, 3 * 3600);
+    });
+
+    test('the kept session says how much of it is still owed', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(hours: 1));
+      server.ackGate = Completer<void>();
+      await expectLater(
+        timer.commitKeepingSession().timeout(const Duration(milliseconds: 50)),
+        throwsA(isA<TimeoutException>()),
+      );
+      server.ackGate!.complete();
+      server.ackGate = null;
+      expect(store.saved!.creditedUntil, [now], reason: 'survives a relaunch');
+
+      now = t0.add(const Duration(hours: 3));
+      timer.resyncForTest();
+      final task = c.read(tasksProvider).value!.single;
+      expect(task.totalSeconds, 3600);
+      expect(
+        c.read(timerControllerProvider).pendingSecondsFor(task),
+        2 * 3600,
+        reason: 'Home shows the task with the two hours since',
+      );
+    });
+
+    test('a second failed save, then Stop: every hour once', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      for (final h in [1, 2]) {
+        now = t0.add(Duration(hours: h));
+        server.ackGate = Completer<void>();
+        await expectLater(
+          timer.commitKeepingSession().timeout(
+            const Duration(milliseconds: 50),
+          ),
+          throwsA(isA<TimeoutException>()),
+        );
+        server.ackGate!.complete();
+        server.ackGate = null;
+      }
+      now = t0.add(const Duration(hours: 4));
+      final outcome = await timer.stop();
+      expect(outcome.loggedSeconds, 4 * 3600);
+      expect(server.tasks.single.totalSeconds, 4 * 3600);
+      expect(store.saved, isNull);
+    });
+
+    test('the save retried at once adds nothing and waits for the server',
+        () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(hours: 1));
+      server.ackGate = Completer<void>();
+      await expectLater(
+        timer.commitKeepingSession().timeout(const Duration(milliseconds: 50)),
+        throwsA(isA<TimeoutException>()),
+      );
+      server.ackGate!.complete();
+      server.ackGate = null;
+
+      final outcome = await timer.commitKeepingSession();
+      expect(outcome.loggedSeconds, 3600);
+      expect(server.tasks.single.totalSeconds, 3600);
+    });
+
+    test('a kept session restored after a relaunch carries on, not dropped',
+        () async {
+      server = _Server([
+        const Task(id: 't1', name: 'Spanish')
+            .crediting(Task.sessionKey(t0), 3600, t0),
+      ]);
+      final until = t0.add(const Duration(hours: 1));
+      store.saved = SessionClock(
+        startedAt: t0,
+        taskId: 't1',
+        creditedUntil: [until],
+      );
+      now = t0.add(const Duration(hours: 3));
+      final c = container();
+      final timer = c.read(timerControllerProvider.notifier);
+      await timer.restored;
+      await c.read(tasksProvider.future);
+      await Future<void>.delayed(Duration.zero);
+      expect(timer.clock, isNotNull);
+
+      await timer.stop();
+      expect(server.tasks.single.totalSeconds, 3 * 3600);
+    });
+
+    test('audit 122: a paused session stopped the next day goes on the day it was worked', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(hours: 2));
+      await timer.pause();
+      now = t0.add(const Duration(days: 1));
+      await timer.stop();
+      expect(server.tasks.single.secondsByDay.keys.single, DayKey.of(t0));
+    });
+  });
+
   group('a session credited and then restored', () {
     test('T8 it is discarded, not resumed', () async {
       // Stop credited 30m; the app was killed before the store was cleared.
@@ -498,16 +638,54 @@ void main() {
       });
     });
 
-    test('an ordinary Stop still credits the day it is stopped on', () async {
+    test('a session that ran past midnight is split at midnight', () async {
       final c = container();
-      final timer = await sessionOn(c);
-      now = DateTime(2026, 10, 21, 0, 30); // ran past midnight
+      final timer = await sessionOn(c); // Oct 20, 09:00
+      now = DateTime(2026, 10, 21, 0, 30);
 
+      final outcome = await timer.stop();
+
+      expect(server.tasks.single.secondsByDay, {
+        '2026-10-20': 15 * 3600,
+        '2026-10-21': 1800,
+      });
+      expect(outcome.loggedSeconds, 15 * 3600 + 1800);
+      expect(server.credits, 1, reason: 'both days and the key in one write');
+      expect(server.tasks.single.creditedSessions, [Task.sessionKey(t0)]);
+    });
+
+    test('each running stretch goes on its own day, pauses left out', () async {
+      final c = container();
+      final timer = await sessionOn(c); // Oct 20, 09:00
+      now = DateTime(2026, 10, 20, 23);
+      await timer.pause(); // 14h on the 20th
+      now = DateTime(2026, 10, 21, 7);
+      await timer.start(); // resumed the next morning
+      now = DateTime(2026, 10, 22, 1); // 17h on the 21st, 1h on the 22nd
       await timer.stop();
 
-      expect(server.tasks.single.secondsByDay.keys, [
-        DayKey.of(DateTime(2026, 10, 21)),
-      ]);
+      expect(server.tasks.single.secondsByDay, {
+        '2026-10-20': 14 * 3600,
+        '2026-10-21': 17 * 3600,
+        '2026-10-22': 3600,
+      });
+    });
+
+    test('the days add up to the session, to the second', () {
+      final clock = SessionClock(
+        startedAt: DateTime(2026, 10, 20, 23, 59, 59, 600),
+        pausedTotal: const Duration(minutes: 5),
+        pauses: [
+          PauseSpan(DateTime(2026, 10, 21, 0, 10), DateTime(2026, 10, 21, 0, 15)),
+        ],
+      );
+      final end = DateTime(2026, 10, 21, 1, 0, 0, 500);
+      final days = clock.secondsByDay(end: end);
+      expect(
+        days.values.fold<int>(0, (a, b) => a + b),
+        clock.loggedUntil(end).inSeconds,
+      );
+      expect(days.keys.last, '2026-10-21');
     });
 
     DateTime at(int hour, [int minute = 0]) =>
@@ -819,6 +997,58 @@ void main() {
 
       expect(c.read(timerControllerProvider).status, TimerStatus.paused);
     });
+
+    test('a Lock Screen Pause that lands after Stop does not bring it back',
+        () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(minutes: 30));
+      // The intent read the running session before Stop cleared it...
+      final seenByIntent = store.saved!;
+      await timer.stop();
+      expect(store.saved, isNull);
+      // ...and writes it back, paused, after.
+      store.saved = seenByIntent.pause(now);
+
+      await timer.sync(); // the app comes forward
+      expect(store.saved, isNull, reason: 'the stopped session is stored again');
+      expect(timer.clock, isNull);
+      expect(c.read(timerControllerProvider).isActive, isFalse);
+    });
+
+    test('nor does Start pick the stopped session up', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(minutes: 30));
+      final seenByIntent = store.saved!;
+      await timer.stop();
+      store.saved = seenByIntent.pause(now);
+
+      now = t0.add(const Duration(hours: 2));
+      await timer.start();
+      expect(timer.clock!.startedAt, now, reason: 'a new session, not the old');
+      now = now.add(const Duration(minutes: 10));
+      final outcome = await timer.stop();
+      expect(outcome.loggedSeconds, 600);
+      expect(server.tasks.single.totalSeconds, 1800 + 600);
+    });
+
+    test('written over a NEW session, the stopped one is put right', () async {
+      final c = container();
+      final timer = await sessionOn(c);
+      now = t0.add(const Duration(minutes: 30));
+      final seenByIntent = store.saved!;
+      await timer.stop();
+      now = t0.add(const Duration(hours: 2));
+      await timer.start();
+      final started = now;
+      store.saved = seenByIntent.pause(now); // the late write lands now
+
+      await timer.sync();
+      expect(timer.clock!.startedAt, started);
+      expect(store.saved!.startedAt, started);
+      expect(c.read(timerControllerProvider).isRunning, isTrue);
+    });
   });
 
   group('on Home', () {
@@ -988,6 +1218,11 @@ void main() {
         find.byType(MilestoneCelebrationScreen),
       );
       expect(shown().milestoneHours, 20, reason: 'lowest first');
+      // Its own hours: passed at 20h, one hour into the session — not the
+      // 41h and 22h the session ended on.
+      expect(shown().totalHours, 20);
+      expect(shown().cumulativeSeconds, 20 * 3600);
+      expect(shown().sessionSeconds, 3600);
       expect(shown().isFirst, isTrue);
       expect(find.text("You've reached your first milestone"), findsOneWidget);
       expect(pushes.routes, hasLength(1), reason: 'one at a time');
@@ -995,6 +1230,9 @@ void main() {
       Navigator.of(tester.element(find.byType(MilestoneCelebrationScreen))).pop();
       await tester.pumpAndSettle();
       expect(shown().milestoneHours, 40);
+      expect(shown().totalHours, 41, reason: 'the last one is the real total');
+      expect(shown().cumulativeSeconds, 41 * 3600);
+      expect(shown().sessionSeconds, 22 * 3600);
       expect(shown().isFirst, isFalse);
       expect(find.text("You've reached another milestone"), findsOneWidget);
       expect(pushes.routes, hasLength(2));

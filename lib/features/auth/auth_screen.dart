@@ -16,6 +16,7 @@ import 'auth_landing.dart';
 import 'auth_repository.dart';
 import 'guest_prompts.dart';
 import 'handle_screen.dart';
+import 'legal_lines.dart';
 
 /// Email/password sign-up and sign-in. Sign-up links to a guest account in
 /// place (preserving its data); on success a new account without a handle is
@@ -259,6 +260,13 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     onPressed: () => Navigator.of(context).maybePop(),
                   ),
                 ),
+              // What continuing agrees to. LAST, under every action, so that
+              // adding it moved nothing — and in both modes: the Apple button
+              // above creates an account for somebody who has none whether
+              // the form says "Create account" or "Sign in". Base against
+              // Back's own 12 of padding: the section unit, as seen.
+              SizedBox(height: kSpacingBase * scale),
+              const TermsNotice(),
             ],
           ),
         ),

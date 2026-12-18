@@ -165,6 +165,10 @@ void main() {
     final c = container();
     final timer = await sessionOn(c);
     now = t0.add(const Duration(hours: 2));
+    // Paused, so the night that follows is not work. (Left running, the
+    // hours since ARE the session's, and are credited: see the kept
+    // session in timer_audit_test.)
+    await timer.pause();
     tasks.queueWithoutConfirming = true;
     await expectLater(timer.commitKeepingSession(), throwsA(isA<Object>()));
     c.invalidate(tasksProvider);

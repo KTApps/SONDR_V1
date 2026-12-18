@@ -139,6 +139,23 @@ class Task {
     );
   }
 
+  /// [crediting], for a session that ran on more than one day: [days] is
+  /// seconds by [DayKey], all of it credited under the one [session].
+  Task creditingDays(String session, Map<String, int> days) {
+    if (hasCredited(session)) return this;
+    var next = this;
+    for (final e in days.entries) {
+      next = next.addingSeconds(e.value, DayKey.parse(e.key));
+    }
+    if (identical(next, this)) return this;
+    final seen = [...creditedSessions, session];
+    return next._remembering(
+      seen.length <= _creditMemory
+          ? seen
+          : seen.sublist(seen.length - _creditMemory),
+    );
+  }
+
   Task _remembering(List<String> sessions) => Task(
         id: id,
         name: name,

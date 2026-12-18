@@ -5,6 +5,7 @@ import { logger } from "firebase-functions";
 import { defineString } from "firebase-functions/params";
 import { onDocumentCreated, onDocumentWritten } from "firebase-functions/v2/firestore";
 
+import { recordEnded } from "./friends";
 import { fanOutMilestone } from "./milestone";
 import { handleNotice, recordOwner, type Notice, type PushSender } from "./push";
 import { adminsOf, handleReport, type Report } from "./report";
@@ -121,6 +122,25 @@ export const milestoneNotices = onDocumentCreated(
     const written = await fanOutMilestone(getFirestore(), event.params.postId);
     logger.info("milestone notices", { written });
     await recordOutcome(`fanout_${event.params.postId}`, written);
+  },
+);
+
+/**
+ * A friendship made, accepted or deleted: whether the two are people who
+ * were friends and are not now (see friends.ts). Unfriending and blocking
+ * both delete the document, and leave the same record.
+ */
+export const friendshipEnded = onDocumentWritten(
+  { document: "friendships/{pairId}", region: REGION },
+  async (event) => {
+    const outcome = await recordEnded(
+      getFirestore(),
+      event.params.pairId,
+      event.data?.before.data(),
+      event.data?.after.data(),
+    );
+    logger.info("friendship ended", { outcome });
+    await recordOutcome(`ended_${event.id}`, outcome);
   },
 );
 

@@ -162,8 +162,7 @@ void main() {
       expect(find.byType(TermsNotice), findsOneWidget);
       expect(
         sentence(tester).text.toPlainText(),
-        'By creating an account, you agree to the terms and privacy '
-            'policy.',
+        'By continuing, you agree to the Terms and Privacy Policy.',
       );
     });
 
@@ -216,7 +215,7 @@ void main() {
         // And as RENDERED: one line box for the whole sentence, and each
         // phrase the width one scaling gives it.
         final boxes = {
-          for (final phrase in ['account,', TermsNotice.terms, TermsNotice.privacy])
+          for (final phrase in ['continuing,', TermsNotice.terms, TermsNotice.privacy])
             phrase: inkOf(tester, phrase),
         };
         final heights = {for (final b in boxes.values) b.height}.toList();
@@ -301,19 +300,122 @@ void main() {
       });
     }
 
-    testWidgets('not on the sign-in screen', (tester) async {
+    testWidgets('centred, and the same line wherever it stands', (tester) async {
+      await pump(tester);
+      final text = tester.widget<Text>(find.textContaining(TermsNotice.lead));
+      expect(text.textAlign, TextAlign.center);
+    });
+  });
+
+  /// The auth screen: email sign-up, and the Apple button under either form
+  /// — which makes an account for somebody who has none, so the line stands
+  /// in both modes. Reached the same way from Profile's "Create account" and
+  /// from the guest prompts; it is one screen.
+  group('on the auth screen', () {
+    Future<void> open(WidgetTester tester, {required bool signUp, double textScale = 1.0}) async {
       useReferenceViewport(tester);
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [legalPagesProvider.overrideWithValue(pages)],
+          overrides: [
+            authRepositoryProvider.overrideWithValue(_Auth(null)),
+            legalPagesProvider.overrideWithValue(pages),
+          ],
           child: MaterialApp(
             theme: AppTheme.dark(),
-            home: const AuthScreen(startInSignUp: false),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+              child: child!,
+            ),
+            // Pushed, as it always is, so "Back" is there.
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => AuthScreen(startInSignUp: signUp)),
+                ),
+                child: const Text('open'),
+              ),
+            ),
           ),
         ),
       );
+      await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
-      expect(find.byType(TermsNotice), findsNothing);
+    }
+
+    /// Measured on the screen BEFORE the sentence was on it, at each text
+    /// size; the two modes measure the same.
+    const before = [
+      (ts: 0.824, email: 103.0, password: 183.0, primary: 275.0, toggle: 316.0,
+          appleTop: 357.0, appleBottom: 401.0, backTop: 425.0, backBottom: 442.0),
+      (ts: 1.0, email: 107.0, password: 195.0, primary: 295.0, toggle: 340.0,
+          appleTop: 385.0, appleBottom: 429.0, backTop: 453.0, backBottom: 474.0),
+      (ts: 1.235, email: 113.0, password: 211.0, primary: 321.0, toggle: 371.0,
+          appleTop: 421.0, appleBottom: 465.0, backTop: 489.0, backBottom: 515.0),
+    ];
+
+    for (final was in before) {
+      for (final signUp in [true, false]) {
+        final mode = signUp ? 'Create account' : 'Sign in';
+        testWidgets('$mode at ${was.ts}: the line is last, and nothing above it moved', (tester) async {
+          await open(tester, signUp: signUp, textScale: was.ts);
+
+          double top(Finder f) => tester.getRect(f).top;
+          expect(top(find.text('Email')), closeTo(was.email, 0.5));
+          expect(top(find.text('Password')), closeTo(was.password, 0.5));
+          // The first is the hidden title, which keeps its space.
+          expect(top(find.text(mode).last), closeTo(was.primary, 0.5));
+          expect(
+            top(find.text(signUp ? 'I already have an account' : 'Create a new account')),
+            closeTo(was.toggle, 0.5),
+          );
+          final apple = tester.getRect(find.byType(AppleSignInButton));
+          expect(apple.top, closeTo(was.appleTop, 0.5));
+          expect(apple.bottom, closeTo(was.appleBottom, 0.5));
+          final back = tester.getRect(find.text('Back'));
+          expect(back.top, closeTo(was.backTop, 0.5));
+          expect(back.bottom, closeTo(was.backBottom, 0.5));
+
+          // The sentence: one of it, under everything, inside the gutter,
+          // on screen without scrolling.
+          expect(find.byType(TermsNotice), findsOneWidget);
+          final notice = tester.getRect(find.byType(TermsNotice));
+          expect(notice.top, closeTo(back.bottom + 24, 0.5), reason: 'the section unit under Back');
+          expect(notice.left, closeTo(24, 0.5));
+          expect(notice.right, closeTo(kRefWidth - 24, 0.5));
+          expect(notice.bottom, lessThan(kRefHeight - kRefBottomInset));
+          expect(
+            tester.state<ScrollableState>(find.byType(Scrollable).first).position.maxScrollExtent,
+            0,
+          );
+
+          final context = tester.element(find.byType(TermsNotice));
+          final tokens = GreyscaleTokens.of(context);
+          final type = typeOf(tester);
+          expect(type.sentence.fontSize, 12);
+          expect(type.sentence.color, tokens.textTertiary);
+          for (final link in type.links) {
+            expect(link.color, tokens.textSecondary);
+          }
+          expect(tester.widget<Text>(find.textContaining(TermsNotice.lead)).textAlign, TextAlign.center);
+        });
+      }
+    }
+
+    testWidgets('switching between the two forms leaves it where it is', (tester) async {
+      await open(tester, signUp: true);
+      final was = tester.getRect(find.byType(TermsNotice));
+      await tester.tap(find.text('I already have an account'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.byType(TermsNotice)), was);
+    });
+
+    testWidgets('each phrase opens its own page', (tester) async {
+      await open(tester, signUp: true);
+      await tester.tapOnText(find.textRange.ofSubstring(TermsNotice.terms));
+      await tester.pump();
+      await tester.tapOnText(find.textRange.ofSubstring(TermsNotice.privacy));
+      await tester.pump();
+      expect(pages.opened, ['https://s-ndr.com/terms', 'https://s-ndr.com/privacy']);
     });
   });
 

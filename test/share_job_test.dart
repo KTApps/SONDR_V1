@@ -460,6 +460,68 @@ void main() {
       expect(r.stateOf('post-1'), isNull);
     });
 
+    test('a retry says so at once, and until it lands: "retrying", not "failed"', () async {
+      final backend = withOriginals()..failAt = 'createPost'..failTimes = 4;
+      final store = MemoryShareJobStore();
+      final r = runner(backend, store: store);
+      await r.begin(milestone());
+      await settle(r, 'post-1');
+      expect(r.stateOf('post-1')?.status, ShareJobStatus.failed);
+      final seen = <ShareJobState?>[];
+      void note() => seen.add(r.stateOf('post-1'));
+      r.states.addListener(note);
+      final retried = r.retry('post-1');
+      // Before anything is awaited: the word that was tapped is gone.
+      expect(r.stateOf('post-1')?.status, ShareJobStatus.running);
+      expect(r.stateOf('post-1')?.retrying, isTrue);
+      await retried;
+      r.states.removeListener(note);
+      expect(backend.posts, hasLength(1), reason: 'it stumbled once more, waited, and got through');
+      final atWork = seen.where((s) =>
+          s != null && (s.status == ShareJobStatus.running || s.status == ShareJobStatus.waiting));
+      expect(atWork.map((s) => s!.status), contains(ShareJobStatus.waiting));
+      expect(atWork.every((s) => s!.retrying), isTrue, reason: 'through its own waits as well');
+      expect(seen.any((s) => s?.status == ShareJobStatus.failed), isFalse);
+      expect(r.stateOf('post-1'), isNull);
+    });
+
+    test('a retry that gives up again is "failed" again, and not "retrying"', () async {
+      final backend = withOriginals()..failAt = 'createPost'..failTimes = 99;
+      final r = runner(backend, store: MemoryShareJobStore());
+      await r.begin(milestone());
+      await settle(r, 'post-1');
+      await r.retry('post-1');
+      expect(r.stateOf('post-1')?.status, ShareJobStatus.failed);
+      expect(r.stateOf('post-1')?.retrying, isFalse);
+    });
+
+    test('Try again tapped twice runs the job once', () async {
+      final backend = withOriginals()..failAt = 'createPost'..failTimes = 3;
+      final r = runner(backend, store: MemoryShareJobStore());
+      await r.begin(milestone());
+      await settle(r, 'post-1');
+      await Future.wait([r.retry('post-1'), r.retry('post-1')]);
+      expect(backend.calls.where((c) => c == 'createPost'), hasLength(4), reason: 'three that failed, one that landed');
+      expect(backend.posts, hasLength(1));
+    });
+
+    test('Discard straight after Try again: nothing is posted, and nothing is left to be', () async {
+      final backend = withOriginals()..failAt = 'createPost'..failTimes = 3;
+      final store = MemoryShareJobStore();
+      final r = runner(backend, store: store);
+      await r.begin(milestone());
+      await settle(r, 'post-1');
+      expect(r.stateOf('post-1')?.status, ShareJobStatus.failed);
+      // The retry has read nothing yet when the job is thrown away.
+      final retried = r.retry('post-1');
+      final cancelled = r.cancel('post-1');
+      await Future.wait([retried, cancelled]);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(backend.posts, isEmpty, reason: 'the retry did not post what was discarded');
+      expect(store.jobs, isEmpty, reason: 'and did not write its record back for the next launch to post');
+      expect(r.stateOf('post-1'), isNull);
+    });
+
     test('retryFailed tries every job that gave up', () async {
       final backend = withOriginals()..failAt = 'createPost'..failTimes = 3;
       final store = MemoryShareJobStore();

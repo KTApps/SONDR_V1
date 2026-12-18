@@ -62,6 +62,14 @@ abstract interface class TaskFieldWrites {
     String? session,
   });
 
+  /// [credit] for a session that ran on more than one day: every day in
+  /// [days] (seconds by `DayKey`) and the [session], still in ONE write.
+  Future<void> creditDays(
+    String taskId, {
+    required Map<String, int> days,
+    String? session,
+  });
+
   /// Drop [sessions] from the credited ones the task remembers, so the list
   /// stays bounded.
   Future<void> forgetCredits(String taskId, List<String> sessions);
@@ -98,6 +106,25 @@ class WholeTaskWrites implements TaskFieldWrites {
           ? task.addingSeconds(seconds, when)
           : task.crediting(session, seconds, when),
     );
+  }
+
+  @override
+  Future<void> creditDays(
+    String taskId, {
+    required Map<String, int> days,
+    String? session,
+  }) async {
+    final task = await _find(taskId);
+    if (task == null) throw StateError('No task $taskId to credit');
+    var next = task;
+    if (session == null) {
+      for (final e in days.entries) {
+        next = next.addingSeconds(e.value, DayKey.parse(e.key));
+      }
+    } else {
+      next = task.creditingDays(session, days);
+    }
+    await _repo.save(next);
   }
 
   @override

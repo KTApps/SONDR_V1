@@ -6,6 +6,12 @@ import 'models/daily_habits.dart';
 abstract interface class HabitsRepository {
   Future<HabitsState> fetch();
 
+  /// The day has changed with the app open: the same state, brought up to
+  /// the new day — yesterday as it ended, and today's record begun from the
+  /// live list with nothing ticked. Cheaper than [fetch]: the history
+  /// already held is not read again.
+  Future<HabitsState> rollOver();
+
   /// Toggle a habit's completion for *today* only (past days are immutable).
   Future<HabitsState> toggle(String habitId);
 

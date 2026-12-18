@@ -45,7 +45,7 @@ class PostHeader extends ConsumerWidget {
     // The handle they hold now, over the copy the post was written with.
     final author = PostAuthor(
       username: liveHandle(ref, authorUid, this.author.username),
-      displayName: this.author.displayName,
+      displayName: liveName(ref, authorUid, this.author.displayName),
     );
     return GestureDetector(
       key: kPostHeaderKey,

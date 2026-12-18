@@ -205,6 +205,31 @@ void main() {
     expect(restored, isNotNull);
     expect(legacy.data[key], running);
   });
+
+  test('Stop wins: a stopped session written back is not handed out, even '
+      'after a relaunch', () async {
+    final one = store();
+    final session = SessionClock(startedAt: t0, taskId: 'task-7');
+    await one.write(session);
+    await one.clear(); // Stop
+    // The Lock Screen's Pause read it before the clear and writes after.
+    group.data[key] = session.pause(t0.add(const Duration(minutes: 5))).encode();
+
+    // A new launch: nothing in memory, only what is written down.
+    final next = store();
+    expect(await next.read(), isNull);
+    expect(group.data.containsKey(key), isFalse, reason: 'cleared again');
+  });
+
+  test('Stop wins: a new session is not mistaken for the stopped one', () async {
+    final one = store();
+    await one.write(SessionClock(startedAt: t0));
+    await one.clear();
+    final later = SessionClock(startedAt: t0.add(const Duration(hours: 1)));
+    await one.write(later);
+
+    expect((await store().read())!.startedAt, later.startedAt);
+  });
 }
 
 class _FakePrefs implements SessionPrefs {

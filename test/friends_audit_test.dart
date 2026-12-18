@@ -294,6 +294,21 @@ void main() {
       expect(content.writes, 0);
     });
 
+    test('a widen the rules refused is not saved as done: tried again next launch',
+        () async {
+      // Audit before build 122, #7.
+      sets.friendsOf[me] = {'a', 'b'};
+      server = {'a', 'b', 'n'};
+      content.refuseAdds = true;
+      await build().reconcile({'a', 'b', 'n'});
+      expect(sets.friendsOf[me], {'a', 'b'}, reason: 'n is still to come');
+
+      content.refuseAdds = false;
+      await build().reconcile({'a', 'b', 'n'});
+      expect(content.posts['posts/p1'], [me, 'a', 'b', 'n']);
+      expect(sets.friendsOf[me], {'a', 'b', 'n'});
+    });
+
     test('stored per account: one account never acts on another\'s list',
         () async {
       sets.friendsOf['somebody_else'] = {'a', 'b'};
@@ -303,6 +318,211 @@ void main() {
       expect(sets.friendsOf['somebody_else'], {'a', 'b'});
       expect(PrefsFriendSetStore.friendsKey('u1'),
           isNot(PrefsFriendSetStore.friendsKey('u2')));
+    });
+  });
+
+  /// Audit before build 122. A phone with nothing stored — a new one, a
+  /// reinstall — knew nobody who had left, so the two proofs below failed:
+  /// the list on the phone cannot name them. The server now can
+  /// (`endedFriendships`, written by a function when a friendship is
+  /// deleted), and the phone acts on that before anything else.
+  group('ended friendships: the server remembers who left', () {
+    late _Content content;
+    late _MemoryFriendSets sets;
+    late _MemoryHandled handled;
+    late _Ended ended;
+    late Set<String> server;
+    late int serverReads;
+
+    AudienceReconciler build([String uid = me]) {
+      final pruner = ContentPruner(
+        uid: uid,
+        audiences: content,
+        pending: _MemoryPending(),
+      );
+      Future<Set<String>> confirmed() async {
+        serverReads++;
+        return {...server};
+      }
+
+      return AudienceReconciler(
+        uid: uid,
+        store: sets,
+        confirmed: confirmed,
+        widener: AudienceWidener(
+          uid: uid,
+          audiences: content,
+          blocked: () async => const {},
+          former: () => sets.former(uid),
+        ),
+        pruner: pruner,
+        ended: EndedFriendships(
+          uid: uid,
+          source: ended,
+          handled: handled,
+          friendSets: sets,
+          confirmed: confirmed,
+          pruner: pruner,
+        ),
+      );
+    }
+
+    setUp(() {
+      content = _Content(
+        posts: {'posts/p1': [me, 'a']},
+        comments: {'posts/x/comments/c': ('posts/x', [me, 'a'])},
+        others: {'posts/x': [me, 'a']},
+      );
+      sets = _MemoryFriendSets();
+      handled = _MemoryHandled();
+      ended = _Ended();
+      server = {'a'};
+      serverReads = 0;
+    });
+
+    test('audit 122: first run, a comment pruned of an ex-friend does not follow its post back to them', () async {
+      // I unfriended 'ex' on another phone, long ago: out of my comment,
+      // still in a's post. Nothing is stored on this phone — but the
+      // server has the record.
+      content.others['posts/x'] = [me, 'a', 'ex'];
+      ended.records = {'ex': 1000};
+      await build().reconcile({'a'});
+      expect(content.comments['posts/x/comments/c']!.$2, [me, 'a']);
+      expect(sets.formerOf[me], {'ex'});
+    });
+
+    test('audit 122: first run, somebody who unfriended me before leaves my comments too', () async {
+      content.others['posts/x'] = [me, 'a', 'gone'];
+      content.comments['posts/x/comments/c'] = ('posts/x', [me, 'a', 'gone']);
+      ended.records = {'gone': 1000};
+      await build().reconcile({'a'});
+      expect(content.comments['posts/x/comments/c']!.$2, [me, 'a']);
+    });
+
+    test('a phone whose list is already right still acts on a record', () async {
+      // Nothing to reconcile — the saved list equals the list on screen —
+      // and the comment still carries somebody who left.
+      sets.friendsOf[me] = {'a'};
+      content.comments['posts/x/comments/c'] = ('posts/x', [me, 'a', 'gone']);
+      content.posts['posts/p1'] = [me, 'a', 'gone'];
+      ended.records = {'gone': 1000};
+      await build().reconcile({'a'});
+      expect(content.comments['posts/x/comments/c']!.$2, [me, 'a']);
+      expect(content.posts['posts/p1'], [me, 'a']);
+    });
+
+    test('handled once: the next launch costs the one query and nothing else',
+        () async {
+      sets.friendsOf[me] = {'a'};
+      ended.records = {'gone': 1000};
+      final r = build();
+      await r.reconcile({'a'});
+      expect(handled.of[me], {'gone': 1000});
+
+      final reads = content.reads;
+      final writes = content.writes;
+      final asked = serverReads;
+      await r.reconcile({'a'});
+      await build().reconcile({'a'});
+      expect(ended.reads, 3);
+      expect(content.reads, reads, reason: 'no post or comment re-read');
+      expect(content.writes, writes);
+      expect(serverReads, asked, reason: 'not even the friend list');
+    });
+
+    test('no records at all: one query, and nothing stored is even opened',
+        () async {
+      sets.friendsOf[me] = {'a'};
+      await build().reconcile({'a'});
+      expect(ended.reads, 1);
+      expect(handled.reads, 0);
+      expect(content.reads, 0);
+      expect(serverReads, 0);
+    });
+
+    test('friends again while the record lingers: a friend is never pruned',
+        () async {
+      sets.friendsOf[me] = {'a'};
+      ended.records = {'a': 1000};
+      await build().reconcile({'a'});
+      expect(content.writes, 0);
+      expect(content.posts['posts/p1'], [me, 'a']);
+      expect(sets.formerOf[me] ?? const <String>{}, isEmpty);
+      expect(handled.of[me] ?? const <String, int>{}, isEmpty,
+          reason: 'not handled: if it ends again that record is acted on');
+    });
+
+    test('ended a second time: the new record is acted on', () async {
+      sets.friendsOf[me] = {'a'};
+      handled.of[me] = {'b': 1000};
+      content.posts['posts/p1'] = [me, 'a', 'b'];
+      ended.records = {'b': 2000};
+      await build().reconcile({'a'});
+      expect(content.posts['posts/p1'], [me, 'a']);
+      expect(handled.of[me], {'b': 2000});
+    });
+
+    test('a prune that failed is not marked handled, and is tried again',
+        () async {
+      sets.friendsOf[me] = {'a'};
+      content.posts['posts/p1'] = [me, 'a', 'gone'];
+      ended.records = {'gone': 1000};
+      content.failRemovals = true;
+      await build().reconcile({'a'});
+      expect(handled.of[me] ?? const <String, int>{}, isEmpty);
+      expect(sets.formerOf[me], {'gone'},
+          reason: 'already somebody no comment may follow a post back to');
+
+      content.failRemovals = false;
+      await build().reconcile({'a'});
+      expect(content.posts['posts/p1'], [me, 'a']);
+      expect(handled.of[me], {'gone': 1000});
+    });
+
+    test('before the function and its rule are deployed: refused, and nothing happens',
+        () async {
+      sets.friendsOf[me] = {'a', 'b'};
+      server = {'a'};
+      content.posts['posts/p1'] = [me, 'a', 'b'];
+      ended.refused = true;
+      await build().reconcile({'a'});
+      // The reconcile it runs beside is untouched by the refusal.
+      expect(content.posts['posts/p1'], [me, 'a']);
+      expect(sets.friendsOf[me], {'a'});
+    });
+
+    test('per account: what one account handled says nothing for another',
+        () async {
+      handled.of['somebody_else'] = {'gone': 1000};
+      sets.friendsOf[me] = {'a'};
+      content.posts['posts/p1'] = [me, 'a', 'gone'];
+      ended.records = {'gone': 1000};
+      await build().reconcile({'a'});
+      expect(content.posts['posts/p1'], [me, 'a']);
+      expect(PrefsEndedHandledStore.keyFor('u1'),
+          isNot(PrefsEndedHandledStore.keyFor('u2')));
+    });
+
+    test('the query the rules can prove, and only records under the pair\'s own id',
+        () async {
+      final db = FakeFirebaseFirestore();
+      await db.doc('endedFriendships/${Friendship.pairId(me, 'gone')}').set({
+        'users': [me, 'gone']..sort(),
+        'endedAt': Timestamp.fromMillisecondsSinceEpoch(1000),
+      });
+      // Somebody else's, and one under a made-up id.
+      await db.doc('endedFriendships/${Friendship.pairId('a', 'b')}').set({
+        'users': ['a', 'b'],
+        'endedAt': Timestamp.fromMillisecondsSinceEpoch(1),
+      });
+      await db.doc('endedFriendships/whatever').set({
+        'users': [me, 'x']..sort(),
+        'endedAt': Timestamp.fromMillisecondsSinceEpoch(1),
+      });
+      expect(
+        await FirestoreEndedFriendships(db: db, uid: me).ended(),
+        {'gone': 1000},
+      );
     });
   });
 
@@ -582,6 +802,37 @@ class _MemoryFriendSets implements FriendSetStore {
       formerOf[uid] = {...former};
 }
 
+class _MemoryHandled implements EndedHandledStore {
+  final Map<String, Map<String, int>> of = {};
+  int reads = 0;
+
+  @override
+  Future<Map<String, int>> handled(String uid) async {
+    reads++;
+    return {...?of[uid]};
+  }
+
+  @override
+  Future<void> saveHandled(String uid, Map<String, int> handled) async =>
+      of[uid] = {...handled};
+}
+
+/// The server's records, as this account may read them.
+class _Ended implements EndedFriendshipsSource {
+  Map<String, int> records = {};
+  bool refused = false;
+  int reads = 0;
+
+  @override
+  Future<Map<String, int>> ended() async {
+    reads++;
+    if (refused) {
+      throw FirebaseException(plugin: 'cloud_firestore', code: 'permission-denied');
+    }
+    return {...records};
+  }
+}
+
 class _MemoryPending implements PendingPrunes {
   final List<String> uids = [];
   @override
@@ -607,6 +858,7 @@ class _Content implements WidenableAudiences, PrunableAudiences {
   int writes = 0;
   bool failRemovals = false;
   bool failAdds = false;
+  bool refuseAdds = false;
   final List<String> removals = [];
 
   @override
@@ -635,6 +887,9 @@ class _Content implements WidenableAudiences, PrunableAudiences {
   @override
   Future<void> addToPosts(List<(String, List<String>)> updates) async {
     if (failAdds) throw StateError('dropped');
+    if (refuseAdds) {
+      throw FirebaseException(plugin: 'cloud_firestore', code: 'permission-denied');
+    }
     writes++;
     for (final (path, add) in updates) {
       for (final u in add) {

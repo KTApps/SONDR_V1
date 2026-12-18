@@ -11,14 +11,15 @@ import 'firebase_share_backend.dart';
 import 'share_job.dart';
 
 /// The one line the feed gives a share, top left, where "Notifications"
-/// stands at the right and in its style: how far the upload has got, then
+/// stands at the right and in its style: how far the upload has got
+/// ("Posting…" for one being tried again), then
 /// "Posted" for a moment, or — when the job has given up — that it could
 /// not, with a word to try again and a word to discard it; or, once, that
 /// a job left from before could not be finished and has been thrown
 /// away. Nothing else of a share shows in the feed until the post itself
 /// does, complete.
 
-enum ShareLineKind { uploading, posted, failed, discarded }
+enum ShareLineKind { uploading, posting, posted, failed, discarded }
 
 @immutable
 class ShareLine {
@@ -50,6 +51,9 @@ ShareLine? shareLineOf(Map<String, ShareJobState> states) {
       if (s.status == ShareJobStatus.running || s.status == ShareJobStatus.waiting) s,
   ];
   if (active.isNotEmpty) {
+    // Tried again by hand: "Posting…", where "Couldn't post" stood. A
+    // percentage would start at nought for a job whose photos are up.
+    if (active.every((s) => s.retrying)) return const ShareLine(ShareLineKind.posting);
     final total = active.fold<int>(0, (n, s) => n + s.totalBytes);
     final up = active.fold<int>(0, (n, s) => n + s.uploadedBytes);
     final percent = total == 0 ? 0 : (up * 100 ~/ total).clamp(0, 100);
@@ -63,6 +67,7 @@ ShareLine? shareLineOf(Map<String, ShareJobState> states) {
 
 /// What the line prints.
 String uploadingText(int percent) => 'Uploading your post $percent%';
+const String kPostingText = 'Posting…';
 const String kPostedText = 'Posted';
 const String kCouldNotPostText = 'Couldn’t post · ';
 const String kTryAgainText = 'Try again';
@@ -252,6 +257,8 @@ class _ShareProgressLineState extends ConsumerState<ShareProgressLine> {
           ],
         ),
       );
+    } else if (line?.kind == ShareLineKind.posting) {
+      text = Text(kPostingText, style: style);
     } else if (line?.kind == ShareLineKind.uploading) {
       text = Text(uploadingText(line!.percent), style: style);
     } else if (_discardedShowing) {

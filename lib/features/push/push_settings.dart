@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/backend.dart';
 import 'push_platform.dart';
@@ -110,14 +111,47 @@ class PushPermissionController extends AsyncNotifier<PushPermission> {
 final pushPermissionProvider =
     AsyncNotifierProvider<PushPermissionController, PushPermission>(PushPermissionController.new);
 
+/// The longest taking the token off the account is waited for. With no
+/// connection the delete does not fail, it waits — and everything this
+/// registrar did afterwards waited behind it.
+const Duration kPushRemoveWait = Duration(seconds: 3);
+
+/// Which account this phone was being taken off when nobody could say it
+/// had been. Kept on the phone, because the account is not there to keep
+/// it: by the time it matters, somebody else — a guest — is signed in.
+abstract interface class PushLeftStore {
+  /// The account's uid, or null when nothing is owed.
+  Future<String?> read();
+  Future<void> write(String uid);
+  Future<void> clear();
+}
+
+class PrefsPushLeftStore implements PushLeftStore {
+  static const String key = 'sondr.pushLeftOn';
+
+  @override
+  Future<String?> read() async => (await SharedPreferences.getInstance()).getString(key);
+  @override
+  Future<void> write(String uid) async =>
+      (await SharedPreferences.getInstance()).setString(key, uid);
+  @override
+  Future<void> clear() async => (await SharedPreferences.getInstance()).remove(key);
+}
+
+final pushLeftStoreProvider = Provider<PushLeftStore>((ref) => PrefsPushLeftStore());
+
 /// Keeps this phone's token on the account while the account has said yes
 /// to iOS: written when allowed, replaced when it changes, taken off on
 /// sign-out. Held by main() on the container, like the presence writer.
 class PushRegistrar {
   PushRegistrar(this._ref) {
-    _ref.listen(pushBackendProvider, (_, _) => _sync(), fireImmediately: false);
+    _ref.listen(pushBackendProvider, (_, _) {
+      _sync();
+      unawaited(_settleDebt());
+    }, fireImmediately: false);
     _ref.listen(pushPermissionProvider, (_, _) => _sync());
     _sync();
+    unawaited(_settleDebt());
   }
 
   final Ref _ref;
@@ -135,6 +169,59 @@ class PushRegistrar {
     _last = _last.then((_) => _apply()).catchError((Object e) {
       debugPrint('SONDR push register: $e');
     });
+  }
+
+  /// A sign-out that could not take the phone off its account — slow
+  /// signal, and the sign-out does not wait for long — left that account's
+  /// pushes arriving on a phone nobody was signed in to. A guest cannot
+  /// delete another account's device document, and the account's own
+  /// queued delete is not sent until it signs in again. What the phone CAN
+  /// do, as anybody, is give the token itself up: a push to it then
+  /// reaches nothing, and the server drops the document the first time it
+  /// tries. Looked at on launch and on every account change, until done.
+  ///
+  /// The account signed back in instead: nothing to give up — it wants the
+  /// token, and [_apply] has written it again.
+  ///
+  /// The phone's memory is read off to one side, never in the queue the
+  /// writes run in: nothing here may hold a sign-in or a sign-out up.
+  bool _settling = false;
+
+  Future<void> _settleDebt() async {
+    if (_settling) return;
+    _settling = true;
+    try {
+      final left = await _ref.read(pushLeftStoreProvider).read();
+      if (left == null) return;
+      _last = _last.then((_) => _giveUp(left)).catchError((Object e) {
+        // No connection again. Still owed; the next launch tries.
+        debugPrint('SONDR push token not given up: $e');
+      });
+      await _last;
+    } catch (_) {
+      // The phone's memory could not be read. Nothing known to be owed.
+    } finally {
+      _settling = false;
+    }
+  }
+
+  Future<void> _giveUp(String left) async {
+    final back = _ref.read(pushBackendProvider) != null && _ref.read(currentUidProvider) == left;
+    if (!back) {
+      final platform = _ref.read(pushPlatformProvider);
+      if (platform == null) return;
+      await platform.discardToken();
+      // Somebody else is signed in and was given the old token a moment
+      // ago: theirs is the new one, and the dead one comes off.
+      final on = _on;
+      final dead = _token;
+      if (on != null && dead != null) {
+        _token = null;
+        await _apply();
+        if (_token != dead) await on.removeToken(dead).timeout(kPushRemoveWait);
+      }
+    }
+    await _ref.read(pushLeftStoreProvider).clear();
   }
 
   Future<void> _apply() async {
@@ -184,6 +271,7 @@ class PushRegistrar {
     // Read now, while the account that is leaving is still the account.
     final backend = _ref.read(pushBackendProvider);
     final platform = _ref.read(pushPlatformProvider);
+    final leaving = _ref.read(currentUidProvider);
     _last = _last.then((_) async {
       // Not waited for: the removal must not hang on a stream closing.
       unawaited(_refresh?.cancel());
@@ -193,10 +281,20 @@ class PushRegistrar {
       _token = null;
       _on = null;
       if (on == null) return;
+      // Owed from here until every removal has been answered: if one is
+      // not, the phone remembers, and finishes the job as whoever is
+      // signed in next ([_settleDebt]).
+      // Not waited for: the phone's memory must not hold a sign-out up.
+      final store = _ref.read(pushLeftStoreProvider);
+      final noted = leaving == null
+          ? Future<void>.value()
+          : store.write(leaving).catchError((Object _) {});
       final tokens = <String>{?written, ?await platform?.token()};
       for (final token in tokens) {
-        await on.removeToken(token);
+        await on.removeToken(token).timeout(kPushRemoveWait);
       }
+      // After the note, so the two cannot land the wrong way round.
+      unawaited(noted.then((_) => store.clear()).catchError((Object _) {}));
     }).catchError((Object e) {
       debugPrint('SONDR push unregister: $e');
     });

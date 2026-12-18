@@ -1,6 +1,12 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+// The in-memory store the plugin ships for exactly this.
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:sondr/features/friends/content_prune.dart';
 import 'package:sondr/features/friends/friends_repository.dart';
 import 'package:sondr/features/friends/models/friendship.dart';
@@ -217,6 +223,54 @@ void main() {
       final pair =
           await db.collection('friendships').doc(Friendship.pairId(me, them)).get();
       expect(pair.exists, isFalse);
+    });
+  });
+
+  /// Audit before build 122, #8. The list of unfinished prunes was one for
+  /// the phone, so whoever signed in next ran the last account's.
+  group('unfinished prunes are kept per account, not per phone', () {
+    late SharedPreferencesAsync prefs;
+
+    setUp(() {
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+      prefs = SharedPreferencesAsync();
+    });
+
+    test('one account never reads, runs or clears another\'s', () async {
+      final a = PrefsPendingPrunes(uid: 'uid_a', prefs: prefs);
+      final b = PrefsPendingPrunes(uid: 'uid_b', prefs: prefs);
+      await a.add(them);
+      expect(await a.read(), [them]);
+      expect(await b.read(), isEmpty, reason: 'B signed in on the same phone');
+
+      // B's launch retry prunes nobody out of B's posts.
+      final audiences = _FakeAudiences(['posts/b1']);
+      await ContentPruner(uid: 'uid_b', audiences: audiences, pending: b)
+          .runPending();
+      expect(audiences.calls, isEmpty);
+
+      await b.add(other);
+      await b.remove(them);
+      expect(await a.read(), [them], reason: 'still A\'s to finish');
+      await a.remove(them);
+      expect(await a.read(), isEmpty);
+      expect(await b.read(), [other]);
+    });
+
+    test('the old phone-wide list is thrown away, never adopted', () async {
+      await prefs.setStringList(PrefsPendingPrunes.legacyKey, [them]);
+      final b = PrefsPendingPrunes(uid: 'uid_b', prefs: prefs);
+      expect(await b.read(), isEmpty,
+          reason: 'nothing says whose it was');
+      expect(await prefs.getStringList(PrefsPendingPrunes.legacyKey), isNull);
+    });
+
+    test('nobody signed in keeps nothing', () async {
+      final none = PrefsPendingPrunes(uid: null, prefs: prefs);
+      await none.add(them);
+      expect(await none.read(), isEmpty);
+      expect(await prefs.getKeys(), isEmpty);
     });
   });
 

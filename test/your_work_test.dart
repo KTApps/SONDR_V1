@@ -8,7 +8,7 @@ import 'package:sondr/core/backend.dart';
 import 'package:sondr/core/theme/app_theme.dart';
 import 'package:sondr/core/theme/greyscale_tokens.dart';
 import 'package:sondr/core/utils/figma_scale.dart';
-import 'package:sondr/features/feed/firebase_share_backend.dart' show sharingMilestonesProvider;
+import 'package:sondr/features/feed/firebase_share_backend.dart' show sharingMilestonesProvider, sharingPhotosProvider;
 import 'package:sondr/features/feed/milestone_hints.dart';
 import 'package:sondr/features/feed/models/comment.dart';
 import 'package:sondr/features/feed/models/post.dart';
@@ -121,6 +121,7 @@ void main() {
     double textScale = 1.0,
     bool viaButton = false,
     Set<String> sharing = const {},
+    ValueNotifier<Set<String>>? sharingPhotos,
     WorkData Function()? live,
   }) async {
     tester.view.physicalSize = const Size(390 * 3, 844 * 3);
@@ -143,6 +144,14 @@ void main() {
           tasksProvider.overrideWith(() => _StubTasks(tasks)),
           workDataProvider.overrideWith((ref) async => live?.call() ?? d),
           sharingMilestonesProvider.overrideWithValue(sharing),
+          sharingPhotosProvider.overrideWith((ref) {
+            final n = sharingPhotos;
+            if (n == null) return const {};
+            void changed() => ref.invalidateSelf();
+            n.addListener(changed);
+            ref.onDispose(() => n.removeListener(changed));
+            return n.value;
+          }),
           latestCommentsProvider.overrideWith((ref, id) async => id == 'p3' ? comments : const <Comment>[]),
           photoDeleterProvider.overrideWithValue(deleter),
           milestoneHintsProvider.overrideWithValue(MemoryMilestoneHints(const MilestoneHintState(tapped: true))),
@@ -427,6 +436,52 @@ void main() {
       expect(tester.widget<Text>(find.text(kOnlyYou)).style!.color, tokens(tester).textTertiary);
     });
 
+    testWidgets('a photo with a share in hand: "Sharing…" where Share was, and it does nothing', (tester) async {
+      final inHand = ValueNotifier<Set<String>>(const {});
+      addTearDown(inHand.dispose);
+      await open(tester, sharingPhotos: inHand);
+      await tester.tap(tile(g4));
+      await tester.pumpAndSettle();
+      final share = tester.getRect(find.text('Share'));
+      final bright = tester.widget<Text>(find.text('Share')).style!;
+
+      // Its share begins: the first post has not landed.
+      inHand.value = {g4.id};
+      await tester.pumpAndSettle();
+      expect(find.text('Share'), findsNothing);
+      expect(kSharingLabel, 'Sharing…');
+      final sharing = find.text(kSharingLabel);
+      expect(sharing, findsOneWidget);
+      expect(tester.getRect(sharing).center.dy, share.center.dy, reason: 'in place');
+      expect(tester.getRect(sharing).center.dx, share.center.dx);
+      final quiet = tester.widget<Text>(sharing).style!;
+      expect(quiet.color, tokens(tester).textTertiary, reason: 'inert, and looks it');
+      expect(quiet.fontSize, bright.fontSize);
+      expect(quiet.fontWeight, bright.fontWeight);
+      expect(find.text(kOnlyYou), findsNothing, reason: 'it is on its way to friends');
+      // Tapped: no review opens, nothing changes.
+      await tester.tap(sharing);
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkPhotoViewer), findsOneWidget);
+      expect(sharing, findsOneWidget);
+      expect(find.text('Close'), findsOneWidget);
+
+      // Discarded with no post: Share comes back.
+      inHand.value = const {};
+      await tester.pumpAndSettle();
+      expect(find.text('Share'), findsOneWidget);
+      expect(find.text(kOnlyYou), findsOneWidget);
+    });
+
+    testWidgets('a share in hand for another photo changes nothing here', (tester) async {
+      await open(tester, sharingPhotos: ValueNotifier({'someone_else'}));
+      await tester.tap(tile(g4));
+      await tester.pumpAndSettle();
+      expect(find.text('Share'), findsOneWidget);
+      expect(find.text(kSharingLabel), findsNothing);
+      expect(find.text(kOnlyYou), findsOneWidget);
+    });
+
     testWidgets('Close on Home\'s action line; a solid background, nothing of the page through it', (tester) async {
       await open(tester);
       await tester.tap(tile(c1));
@@ -616,6 +671,39 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text("Couldn't delete. Try again."), findsOneWidget);
       expect(find.text('Delete this photo?'), findsOneWidget);
+    });
+
+    // Audit before 122, item 16. The first try takes the photo out of its
+    // collage and off the page, then fails on the photo itself. The tile
+    // that asked is gone, and the second try went through its `ref` — so
+    // it could only fail again, for as long as the question stood there.
+    testWidgets('a try that fails with the tile already gone: trying again deletes it and the line clears', (tester) async {
+      final photos = [c1];
+      await open(
+        tester,
+        live: () => WorkData(photos: List.of(photos), milestones: const [], posts: const {}),
+      );
+      final container = ProviderScope.containerOf(tester.element(find.byType(YourWorkScreen)));
+      var tries = 0;
+      deleter.onDelete = (p) async {
+        tries++;
+        photos.remove(p);
+        container.invalidate(workDataProvider);
+        if (tries == 1) throw StateError('the file would not go');
+      };
+      await tester.longPress(tile(c1));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(tile(c1), findsNothing, reason: 'the tile that asked is off the page');
+      expect(find.text("Couldn't delete. Try again."), findsOneWidget);
+
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(tries, 2, reason: 'the second try reached the delete');
+      expect(find.text("Couldn't delete. Try again."), findsNothing);
+      expect(find.byType(BlurSheet), findsNothing);
+      expect(find.byType(YourWorkScreen), findsOneWidget);
     });
   });
 

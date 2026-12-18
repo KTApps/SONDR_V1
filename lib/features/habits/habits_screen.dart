@@ -120,7 +120,9 @@ class _HabitsScreenState extends ConsumerState<HabitsScreen> {
     final scale = figmaScale(context);
     final screen = MediaQuery.sizeOf(context).height;
     final ticks = ref.watch(todayHabitsProvider)?.ticks ?? const <HabitTick>[];
-    final now = DateTime.now();
+    // The day the list is for — tomorrow's name at midnight, not at the
+    // next time something else redraws this.
+    final now = DayKey.parse(ref.watch(habitsDayProvider));
 
     // Two ways out, and no handle: a handle promises a sheet that can be
     // dragged, and this is not one. A tap on the blurred backdrop closes it —

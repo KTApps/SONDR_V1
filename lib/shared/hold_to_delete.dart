@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/reachability.dart';
 import '../core/theme/spacing.dart';
 import 'blur_sheet.dart';
 import 'sondr_error.dart';
@@ -36,12 +40,27 @@ class HoldToAsk extends StatelessWidget {
   }
 }
 
+/// What the answer says while it is being done, in place of "Delete".
+const String kDeleting = 'Deleting…';
+
+/// Said when it did not work and what deleted has nothing more exact to
+/// say: no connection, or no answer in [kDeleteWait].
+const String kCouldNotDelete = "Couldn't delete. Try again.";
+
+/// The longest a delete is waited for. A write with no connection does not
+/// fail — it waits for one, for as long as it takes — and the question
+/// stood there, dead, until it came.
+const Duration kDeleteWait = Duration(seconds: 10);
+
 /// Ask whether to delete, in the frosted view: [title], [body] under it,
 /// "Delete", and the sheet's own "Back". [delete] does it and returns the
 /// line to show when it did not work, or null when it did — then the
 /// question closes. A failure keeps it open, the line above the answer,
-/// cleared the moment they try again. A second tap while it is being
-/// deleted does nothing.
+/// cleared the moment they try again. While it is being deleted the answer
+/// reads "Deleting…" and a second tap does nothing.
+///
+/// With no connection [delete] is never called: the line says so at once,
+/// and nothing is left queued to happen behind their back later.
 ///
 /// What asked may be gone before [delete] finishes — deleting a thing takes
 /// it off the screen — so [delete] must not use that widget's `ref`.
@@ -53,6 +72,8 @@ Future<void> askToDelete(
 }) {
   String? failure;
   var deleting = false;
+  // Taken now, with whatever asked still on the screen.
+  final reachable = _reachableFrom(context);
   return showBlurSheet(context, (handle) {
     BlurView question() => BlurView(
       title: title,
@@ -66,13 +87,20 @@ Future<void> askToDelete(
             ),
       items: [
         BlurItem(
-          label: 'Delete',
+          label: deleting ? kDeleting : 'Delete',
           onTap: () async {
             if (deleting) return;
             deleting = true;
             failure = null;
             handle.show(question());
-            final said = await delete();
+            String? said;
+            try {
+              said = await reachable()
+                  ? await delete().timeout(kDeleteWait)
+                  : kCouldNotDelete;
+            } on TimeoutException {
+              said = kCouldNotDelete;
+            }
             deleting = false;
             if (said == null) {
               handle.close();
@@ -86,4 +114,14 @@ Future<void> askToDelete(
     );
     return question();
   });
+}
+
+/// The app's reachability check, or the plain one where nothing provides
+/// it (a bare widget test).
+Future<bool> Function() _reachableFrom(BuildContext context) {
+  try {
+    return ProviderScope.containerOf(context, listen: false).read(reachableProvider);
+  } catch (_) {
+    return looksOnline;
+  }
 }

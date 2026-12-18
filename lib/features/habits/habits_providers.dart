@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -13,10 +15,66 @@ import 'models/daily_habits.dart';
 final habitsRepositoryProvider = Provider<HabitsRepository>((ref) {
   final uid = ref.watch(currentUidProvider);
   if (kUseFirebase && ref.watch(firebaseReadyProvider) && uid != null) {
-    return FirestoreHabitsRepository(db: FirebaseFirestore.instance, uid: uid);
+    return FirestoreHabitsRepository(
+      db: FirebaseFirestore.instance,
+      uid: uid,
+      now: ref.watch(habitsNowProvider),
+    );
   }
   return LocalHabitsRepository();
 });
+
+/// The clock habits go by. A seam, so a test can carry it past midnight.
+final habitsNowProvider = Provider<DateTime Function()>((ref) => DateTime.now);
+
+/// How long past midnight the day is looked at again. A timer that fires a
+/// hair early would find it still yesterday and wait a whole day more.
+const Duration kHabitsDayMargin = Duration(seconds: 1);
+
+/// The longest the day goes unchecked. Midnight is the wake-up that
+/// matters; this one catches a clock that moved under the app — a flight,
+/// a time zone, the clocks changing — which no timer set beforehand knows
+/// about.
+const Duration kHabitsDayCheck = Duration(hours: 1);
+
+/// Today's day key, and it changes at midnight while the app is open.
+///
+/// Everything here that says "today" used to work it out from the clock
+/// once, when the habits last changed — so an app left open over midnight
+/// went on showing yesterday's ticks as today's, and yesterday's streak,
+/// until something else made it look again. Whatever means "today"
+/// watches this instead.
+class HabitsDay extends Notifier<String> {
+  Timer? _timer;
+
+  DateTime _now() => ref.read(habitsNowProvider)();
+
+  @override
+  String build() {
+    ref.onDispose(() => _timer?.cancel());
+    final now = _now();
+    _wait(now);
+    return DayKey.of(now);
+  }
+
+  void _wait(DateTime now) {
+    final midnight = DateTime(now.year, now.month, now.day + 1);
+    final until = midnight.difference(now) + kHabitsDayMargin;
+    _timer?.cancel();
+    _timer = Timer(until < kHabitsDayCheck ? until : kHabitsDayCheck, check);
+  }
+
+  /// Look at the clock again. Called by the timer, and safe to call at any
+  /// time: it changes nothing unless the day has.
+  void check() {
+    final now = _now();
+    final today = DayKey.of(now);
+    if (today != state) state = today;
+    _wait(now);
+  }
+}
+
+final habitsDayProvider = NotifierProvider<HabitsDay, String>(HabitsDay.new);
 
 /// Owns the habit list and per-day records, exposing the mutations the
 /// checklist needs. Async to match the eventual backend; the local repository
@@ -24,7 +82,24 @@ final habitsRepositoryProvider = Provider<HabitsRepository>((ref) {
 class HabitsController extends AsyncNotifier<HabitsState> {
   @override
   Future<HabitsState> build() {
+    // A new day: yesterday as it ended, and today begun. Listened for, not
+    // watched — a rebuild would put the whole app behind a loading state
+    // at midnight; this swaps the state in when it is ready.
+    ref.listen(habitsDayProvider, (_, _) => _rollOver());
     return ref.watch(habitsRepositoryProvider).fetch();
+  }
+
+  Future<void> _rollOver() async {
+    // Nothing loaded yet: the fetch on its way reads the new day itself.
+    if (!state.hasValue) return;
+    try {
+      final rolled = await _repo.rollOver();
+      if (ref.mounted) state = AsyncData(rolled);
+    } catch (_) {
+      // No network at midnight. The day key has moved on regardless, so
+      // the screen already shows today with nothing ticked, and the next
+      // tick or launch writes the record.
+    }
   }
 
   HabitsRepository get _repo => ref.read(habitsRepositoryProvider);
@@ -50,7 +125,7 @@ final habitsProvider =
 final todayHabitsProvider = Provider<DailyHabits?>((ref) {
   final state = ref.watch(habitsProvider).value;
   if (state == null) return null;
-  return state.days[DayKey.of(DateTime.now())];
+  return state.days[ref.watch(habitsDayProvider)];
 });
 
 /// Inner-ring value: today's habits completed ÷ total. Reads from the real
@@ -70,7 +145,7 @@ final habitStreakProvider = Provider<int>((ref) {
   final state = ref.watch(habitsProvider).value;
   if (state == null) return 0;
 
-  final now = DateTime.now();
+  final now = DayKey.parse(ref.watch(habitsDayProvider));
   var cursor = DateTime(now.year, now.month, now.day)
       .subtract(const Duration(days: 1));
   var streak = 0;
@@ -99,7 +174,7 @@ final habitStreakForProvider = Provider.family<int, String>((ref, habitId) {
   final state = ref.watch(habitsProvider).value;
   if (state == null) return 0;
 
-  final now = DateTime.now();
+  final now = DayKey.parse(ref.watch(habitsDayProvider));
   var cursor = DateTime(
     now.year,
     now.month,

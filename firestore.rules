@@ -215,6 +215,26 @@ service cloud.firestore {
                     && !blockedEitherWay(resource.data.users);
     }
 
+    // Friendships that ended: `{users, endedAt}`, written by a Cloud
+    // Function when an accepted friendship is deleted (functions/src/
+    // friends.ts) and by nothing else — the Admin SDK does not pass
+    // through these rules, so "no client may write" is simply false.
+    //
+    // Each of the two may read it, which is what lets a new phone learn
+    // whom to take out of what its owner wrote. It says the same for an
+    // unfriend as for a block, and nothing the missing friendship has not
+    // already said.
+    //
+    // Read by a query — where('users', arrayContains: me) — which the rule
+    // can prove from the filter, exactly as for friendships. A get() of a
+    // record that does not exist is refused (resource is null), so the
+    // app never asks for one by id.
+    match /endedFriendships/{pairId} {
+      allow read: if request.auth != null
+                  && request.auth.uid in resource.data.users;
+      allow write: if false;
+    }
+
     // An author can find their own comments wherever they are, which is what
     // pruning needs: a collection-group query over `comments` filtered by
     // authorUid. Read only, and only your own — the filter is provable from

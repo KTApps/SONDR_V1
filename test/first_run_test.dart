@@ -587,6 +587,98 @@ void main() {
       }
     }
 
+    // Build 122, the last before release, on the phones' real insets. What
+    // each kind of tester is shown, and that nothing on the screen touches
+    // anything else: the copy, Continue, the hint, the tab names.
+    group('on 122', () {
+      test('who sees what: 107 the five, 114 to 118 the one line, 119 to 121 nothing', () {
+        final from107 = whatsNewLines(lastSeen: null, current: 122);
+        expect(from107, [kWhatsNewNotes[119]!.single, ...kWhatsNewNotes[114]!.take(4)]);
+        expect(whatsNewLines(lastSeen: 107, current: 122), from107);
+        for (final b in [114, 115, 116, 117, 118]) {
+          expect(whatsNewLines(lastSeen: b, current: 122), kWhatsNewNotes[119], reason: 'from $b');
+        }
+        for (final b in [119, 120, 121]) {
+          expect(whatsNewLines(lastSeen: b, current: 122), isEmpty, reason: 'from $b');
+          expect(
+            decideFirstRun(onboardingSeen: true, lastSeenBuild: b, currentBuild: 122, accountBeforeLaunch: true).view,
+            isNull,
+          );
+        }
+      });
+
+      for (final (name, size, top, bottom) in [
+        ('SE (1st gen)', const Size(320, 568), 20.0, 0.0),
+        ('SE (2nd/3rd gen)', const Size(375, 667), 20.0, 0.0),
+        ('13 Pro', const Size(390, 844), 47.0, 34.0),
+      ]) {
+        for (final ts in [0.824, 1.0, 1.235]) {
+          for (final (who, lastSeen) in [('from 107', 107), ('from 114-118', 118)]) {
+            testWidgets('$who on the $name at $ts: nothing touches', (tester) async {
+              tester.view.physicalSize = size * 2;
+              tester.view.devicePixelRatio = 2;
+              tester.view.padding = FakeViewPadding(top: top * 2, bottom: bottom * 2);
+              addTearDown(tester.view.reset);
+              final shown = whatsNewLines(lastSeen: lastSeen, current: 122);
+              await tester.pumpWidget(
+                ProviderScope(
+                  child: MaterialApp(
+                    theme: AppTheme.dark(),
+                    builder: (context, child) => MediaQuery(
+                      data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(ts)),
+                      child: child!,
+                    ),
+                    home: FirstRunScreen(view: FirstRunView.whatsNew(shown), onContinue: () {}),
+                  ),
+                ),
+              );
+              await tester.pumpAndSettle();
+              expect(tester.takeException(), isNull);
+              final scale = figmaScale(tester.element(find.byType(FirstRunScreen)));
+              final title = tester.getRect(find.byKey(kFirstRunTitleKey));
+              final lines = [for (final l in shown) tester.getRect(find.text(l))];
+              final copyEnd = lines.last.bottom;
+              final word = tester.getRect(find.text('Continue'));
+              final hint = tester.getRect(find.byKey(kFirstRunHintKey));
+              final names = tester.getRect(find.byKey(kFirstRunTabNamesKey));
+              final onLine = (word.top - (kHomeActionTop + 12) * scale).abs() <= 0.5;
+              final scrolls = find.byKey(kFirstRunScrollKey).evaluate().isNotEmpty;
+
+              // The copy: in order, apart, inside the screen.
+              expect(lines.first.top, greaterThan(title.bottom));
+              for (var i = 1; i < lines.length; i++) {
+                expect(lines[i].top, greaterThan(lines[i - 1].bottom));
+              }
+              for (final r in [title, ...lines]) {
+                expect(r.left, greaterThanOrEqualTo(0));
+                expect(r.right, lessThanOrEqualTo(size.width));
+              }
+              // Continue: 24 clear of the copy at least.
+              final gap = word.top - copyEnd;
+              expect(gap, greaterThanOrEqualTo(24 * scale - 0.5));
+              // The hint and the names: apart, and on the screen.
+              expect(names.top, greaterThanOrEqualTo(hint.bottom));
+              expect(names.bottom, lessThanOrEqualTo(size.height));
+              // Continue and the hint: without a scroll it is above the
+              // hint; with one, it is reached above the hint.
+              if (scrolls) {
+                await tester.drag(find.byKey(kFirstRunScrollKey), const Offset(0, -2000));
+                await tester.pumpAndSettle();
+              }
+              final reached = tester.getRect(find.text('Continue'));
+              expect(reached.bottom, lessThanOrEqualTo(hint.top), reason: 'Continue on the hint');
+              // The table in the report.
+              // ignore: avoid_print
+              print('WN122 | $name | $ts | $who | ${shown.length} | ${copyEnd.toStringAsFixed(0)} | '
+                  '${word.top.toStringAsFixed(0)} | ${gap.toStringAsFixed(0)} | '
+                  '${onLine ? "Home's line" : '24 under copy'} | ${scrolls ? 'yes' : 'no'} | '
+                  '${(hint.top - reached.bottom).toStringAsFixed(0)}');
+            });
+          }
+        }
+      }
+    });
+
     test('the rule on its own: the line when there is room, else 24 under the copy', () {
       expect(continueTop(copyBottom: 400, line: 448, textInset: 12, gap: 24), 448);
       expect(continueTop(copyBottom: 436, line: 448, textInset: 12, gap: 24), 448);

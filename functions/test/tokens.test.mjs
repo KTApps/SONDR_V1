@@ -49,7 +49,15 @@ async function device(uid, token, updatedAt) {
   const outcome = db.doc(`_pushOutcomes/owner_${uid}_${token}`);
   await outcome.delete();
   await db.doc(`users/${uid}/devices/${token}`).set({ platform: 'ios', ...(updatedAt ? { createdAt: updatedAt, updatedAt } : {}) });
-  return (await waitFor(outcome.path)).outcome;
+  // A document that exists is never answered "none": that is the answer
+  // to a delete, and one from a moment ago (a clear, a token moved on) can
+  // land after the outcome was wiped above. Wait past it for this write's.
+  for (let i = 0; i < 150; i++) {
+    const snap = await outcome.get();
+    if (snap.exists && snap.get('outcome') !== 'none') return snap.get('outcome');
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`no answer at ${outcome.path}`);
 }
 
 async function has(uid, token) {

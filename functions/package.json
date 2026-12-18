@@ -1,14 +1,14 @@
 {
   "name": "sondr-functions",
   "private": true,
-  "description": "Push notifications for sondr: a push per new notice, milestone notices, and the report alert.",
+  "description": "Push notifications for sondr: a push per new notice, milestone notices, the report alert, and the record of ended friendships.",
   "main": "lib/index.js",
   "engines": {
     "node": "22"
   },
   "scripts": {
     "build": "tsc",
-    "test": "node --test --test-concurrency=1 test/push.test.mjs test/safety.test.mjs test/tokens.test.mjs"
+    "test": "node --test --test-concurrency=1 test/push.test.mjs test/safety.test.mjs test/tokens.test.mjs test/friends.test.mjs"
   },
   "dependencies": {
     "firebase-admin": "13.10.0",

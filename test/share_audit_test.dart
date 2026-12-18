@@ -219,6 +219,29 @@ void main() {
     });
   });
 
+  // Audit before build 122, listed and not fixed (see the round's report).
+  // Older than the round: the friends are kept on the job before the write
+  // so a rerun reaches the same people — which is also what lets somebody
+  // who left in between back into a post that did not exist when they did.
+  group('audit 122', () {
+    test('audit 122: a share finished later goes to who my friends are then, not when it began', () async {
+      final shot = shotIn(jobDir('post-1'));
+      final backend = _FriendsNow(['me', 'a']);
+      final store = MemoryShareJobStore();
+      // Uploaded, the friends read (b among them), the post not written:
+      // the write failed, and b was unfriended before it was tried again.
+      await store.save(session(shot).copyWith(
+        step: ShareStep.uploaded,
+        audience: ['me', 'a', 'b'],
+        photos: [session(shot).photos.single.uploaded('https://x/0.jpg', postPath).copyWith(privateSaved: true)],
+      ));
+      final r = runner(backend, store: store);
+      await r.resume();
+      await until(() => backend.posts.containsKey('post-1'));
+      expect(backend.posts['post-1']!['audience'], ['me', 'a']);
+    });
+  });
+
   group('closed right after posting', () {
     test('the app killed after the post landed: the relaunch links the photo to its post', () async {
       final shot = shotIn(jobDir('post-1'));
@@ -358,6 +381,23 @@ void main() {
       photos: [ShareJobPhoto(id: Photo.docId('t', 999), localPath: shot.path, isNew: true)],
     );
 
+    test('audit 122: deleting a shared milestone\'s only photo keeps the record that says it was shared', () async {
+      final db = FakeFirebaseFirestore();
+      final repo = CollagesRepository(db: db, uid: 'me');
+      final one = bandPhoto(1);
+      await repo.setCover(
+        't', 20,
+        coverUrl: 'c', thumbUrl: 'th', postId: 'post-1',
+        compose: () async => [one.id],
+        reachedAt: reached,
+      );
+      await repo.removePhoto('t', one.id);
+      final records = await repo.allCollagesFrom();
+      expect(records.map((c) => c.postId), ['post-1']);
+      expect(milestoneShare(only(records), {'post-1': _post('post-1')}), WorkShare.linked,
+          reason: 'Share is offered again while the post is live');
+    });
+
     test('no collage record: the share makes one, and the milestone reads as shared (audit F4)', () async {
       final db = FakeFirebaseFirestore();
       final repo = CollagesRepository(db: db, uid: 'me');
@@ -492,6 +532,46 @@ void main() {
       await until(() => r.sharingMilestones.value.isEmpty);
     });
 
+    test('a photo\'s own share is in hand from Share until the pages have read it, and after a discard is not', () async {
+      final shot = shotIn(jobDir('post-1'));
+      final backend = FakeShareBackend()..holdUploads = Completer<void>();
+      final told = Completer<void>();
+      var asked = 0;
+      final r = ShareJobRunner(
+        store: MemoryShareJobStore(),
+        backend: backend,
+        dirFor: (id) async => jobDir(id)..createSync(recursive: true),
+        encoder: NoEncode(),
+        cached: (_) async => null,
+        backoff: const [Duration.zero, Duration.zero, Duration.zero],
+        onLinked: () {
+          asked++;
+          return told.future;
+        },
+      );
+      expect(r.sharingPhotos.value, isEmpty);
+      final job = session(shot);
+      await r.begin(job);
+      expect(r.sharingPhotos.value, {job.photos.single.id});
+      expect(r.sharingMilestones.value, isEmpty);
+      backend.holdUploads!.complete();
+      await until(() => asked == 1);
+      expect(backend.posts, hasLength(1));
+      expect(r.sharingPhotos.value, {job.photos.single.id}, reason: 'not before the pages have read it');
+      told.complete();
+      await until(() => r.sharingPhotos.value.isEmpty);
+
+      // Given up: still in hand. Discarded with no post: not.
+      final shot2 = shotIn(jobDir('post-1'));
+      final failing = FakeShareBackend()..failAt = 'upload'..failTimes = 999;
+      final r2 = runner(failing);
+      await r2.begin(session(shot2));
+      await until(() => r2.stateOf('post-1')?.status == ShareJobStatus.failed);
+      expect(r2.sharingPhotos.value, {job.photos.single.id});
+      await r2.discardFailed();
+      expect(r2.sharingPhotos.value, isEmpty);
+    });
+
     test('shared at the crossing, the record is dated the moment of Share', () async {
       final shot = shotIn(jobDir('post-1'));
       final backend = FakeShareBackend();
@@ -597,4 +677,12 @@ class _Records implements CollagesRepository {
   Future<List<Collage>> allCollagesFrom({Source source = Source.serverAndCache}) async => records;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A backend whose friend list is whatever it is now.
+class _FriendsNow extends FakeShareBackend {
+  _FriendsNow(this.now);
+  final List<String> now;
+  @override
+  Future<List<String>> audience() async => now;
 }

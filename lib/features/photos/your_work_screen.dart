@@ -59,18 +59,21 @@ Future<bool> askToDeleteWorkPhoto(
   Photo photo,
 ) async {
   var deleted = false;
+  // Taken now: the tile that asked leaves the grid as the delete starts,
+  // and a second try through its `ref` could only fail.
+  final container = ProviderScope.containerOf(context, listen: false);
   await askToDelete(
     context,
     title: kDeleteWorkPhotoTitle,
     body: kDeleteWorkPhotoBody,
     delete: () async {
       try {
-        await deletePhotoEverywhere(ref, photo);
+        await deletePhotoEverywhereIn(container, photo);
         deleted = true;
         return null;
       } catch (e) {
         debugPrint('SONDR your work: delete failed ($e)');
-        return "Couldn't delete. Try again.";
+        return kCouldNotDelete;
       }
     },
   );

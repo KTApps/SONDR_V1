@@ -100,6 +100,23 @@ class FirestoreTasksRepository implements TasksRepository, TaskFieldWrites {
   }
 
   @override
+  Future<void> creditDays(
+    String taskId, {
+    required Map<String, int> days,
+    String? session,
+  }) async {
+    final changes = <Object, Object?>{
+      for (final e in days.entries)
+        if (e.value > 0)
+          FieldPath(['secondsByDay', e.key]): FieldValue.increment(e.value),
+      if (session != null)
+        'creditedSessions': FieldValue.arrayUnion([session]),
+    };
+    if (changes.isEmpty) return;
+    await _col.doc(taskId).update(changes);
+  }
+
+  @override
   Future<void> forgetCredits(String taskId, List<String> sessions) async {
     if (sessions.isEmpty) return;
     await _col.doc(taskId).update({

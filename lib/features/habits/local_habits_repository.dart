@@ -87,6 +87,9 @@ class LocalHabitsRepository implements HabitsRepository {
   Future<HabitsState> fetch() async => _snapshot();
 
   @override
+  Future<HabitsState> rollOver() async => _snapshot();
+
+  @override
   Future<HabitsState> toggle(String habitId) async {
     _syncToday();
     final today = DayKey.of(DateTime.now());

@@ -502,9 +502,11 @@ class _TimerScreenState extends ConsumerState<TimerScreen>
         taskId: taskId ?? '',
         taskName: outcome.taskName ?? 'task',
         milestoneHours: hours,
-        totalHours: outcome.totalHours,
-        sessionSeconds: outcome.loggedSeconds,
-        cumulativeSeconds: outcome.totalSeconds,
+        // Each milestone its own figures: one passed on the way to a
+        // later one was reached at its own hours, not the session's end.
+        totalHours: outcome.totalHoursAt(hours),
+        sessionSeconds: outcome.sessionSecondsAt(hours),
+        cumulativeSeconds: outcome.totalSecondsAt(hours),
         isFirst: outcome.isFirstMilestone && hours == outcome.milestones.first,
       );
     }

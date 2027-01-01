@@ -491,11 +491,12 @@ int wholeHoursOf(List<Task> tasks) => lifetimeSecondsOf(tasks) ~/ 3600;
 /// 19h is nearly there whatever it has logged in total — so the ring on a
 /// profile of somebody else means exactly what the ring on mine does.
 /// Archived tasks are not candidates: you are not climbing toward a
-/// milestone on a task you have put away. Rounded to a hundredth.
+/// milestone on a task you have put away. Nor are finished ones — a task
+/// that is done is not on its way to anything. Rounded to a hundredth.
 double ringProgressOf(List<Task> tasks) {
   var best = 0.0;
   for (final t in tasks) {
-    if (t.archived) continue;
+    if (t.archived || t.finished) continue;
     if (t.milestoneProgress > best) best = t.milestoneProgress;
   }
   return (best.clamp(0.0, 1.0) * 100).roundToDouble() / 100;

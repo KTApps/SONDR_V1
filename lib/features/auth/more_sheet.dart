@@ -17,6 +17,7 @@ import '../push/push_ask.dart';
 import '../push/push_platform.dart';
 import '../push/push_settings.dart';
 import '../shell/how_it_works.dart';
+import 'auth_repository.dart';
 import 'delete_account.dart';
 import 'sign_out_action.dart';
 
@@ -107,6 +108,11 @@ Future<String?> showMoreSheet(
 }) async {
   String? said;
   final debug = ref.read(debugToolsProvider);
+  // Whose account this is, for the foot of the sheet. Read once as it
+  // opens: the sheet closes before the account can change under it.
+  final email = signedIn
+      ? ref.read(authRepositoryProvider).currentUser?.email
+      : null;
   // Read afresh each time the sheet opens, and again whenever the app comes
   // back from Settings; the row follows without the sheet fading.
   final camera = ref.read(cameraAccessProvider.notifier);
@@ -216,8 +222,9 @@ Future<String?> showMoreSheet(
     }
 
     view = () => BlurView(
-      // The build, at the very bottom, for anyone writing to us about it.
-      footer: const AppVersionLine(),
+      // Whose account it is, then the build at the very bottom, for anyone
+      // writing to us about it.
+      footer: MoreFooter(signedIn: signedIn, email: email),
       items: [
         for (final choice in moreChoicesFor(signedIn: signedIn, debug: debug))
           BlurItem(
@@ -250,6 +257,79 @@ Future<String?> showMoreSheet(
   wanting.close();
 
   return said;
+}
+
+/// The words before the address at the foot of More.
+const String kSignedIn = 'Signed in';
+
+/// What the signed-in line says: "Signed in · you@example.com", or the
+/// two words alone for an account with no address to show (Apple can
+/// withhold one). An Apple relay address is shown as it is — it is the
+/// address the account has, and the one support would be told.
+String signedInLine(String? email) {
+  final address = email?.trim() ?? '';
+  return address.isEmpty ? kSignedIn : '$kSignedIn · $address';
+}
+
+/// Between the signed-in line and the build.
+const double kMoreFooterGap = 2;
+
+const Key kMoreSignedInKey = ValueKey('more-signed-in');
+
+/// The foot of More: for an account, whose it is — the line Profile's
+/// account block used to carry — and under it the build. A guest has the
+/// build alone, exactly where it was.
+///
+/// The sheet anchors its footer by the bottom, and the build is the last
+/// line, so the build does not move when the line above it appears.
+class MoreFooter extends StatelessWidget {
+  const MoreFooter({super.key, required this.signedIn, this.email});
+
+  final bool signedIn;
+  final String? email;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!signedIn) return const AppVersionLine();
+    final tokens = GreyscaleTokens.of(context);
+    final scale = figmaScale(context);
+    final style = Theme.of(context).textTheme.bodyMedium?.copyWith(
+      fontSize: 12 * scale,
+      color: tokens.textTertiary,
+    );
+    final address = email?.trim() ?? '';
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: kBlurSideInset * scale),
+          child: Text.rich(
+            TextSpan(
+              text: address.isEmpty ? kSignedIn : '$kSignedIn · ',
+              children: [
+                if (address.isNotEmpty)
+                  TextSpan(
+                    text: address,
+                    style: TextStyle(color: tokens.textSecondary),
+                  ),
+              ],
+            ),
+            key: kMoreSignedInKey,
+            style: style,
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+          ),
+        ),
+        // Two lines of one block of small print, and the tightest the
+        // foot allows: at the largest text size on the tallest phone the
+        // line above has to clear Back.
+        SizedBox(height: kMoreFooterGap * scale),
+        const AppVersionLine(),
+      ],
+    );
+  }
 }
 
 /// "sondr 1.0 (98)": 12, quiet, not a tap target. Nothing until the

@@ -17,15 +17,19 @@ import 'package:sondr/features/friends/friends_repository.dart';
 import 'package:sondr/features/friends/models/friendship.dart';
 import 'package:sondr/features/photos/models/photo.dart';
 import 'package:sondr/features/photos/photos_repository.dart';
-import 'package:sondr/features/profile/milestone_strip.dart';
 import 'package:sondr/features/shell/main_shell.dart';
+import 'package:sondr/features/tasks/models/task.dart';
+import 'package:sondr/features/tasks/tasks_providers.dart';
+import 'package:sondr/features/tasks/tasks_repository.dart';
 import 'package:sondr/features/splash/boot_gate.dart';
 import 'package:sondr/features/timer/session_clock.dart';
 import 'package:sondr/features/timer/session_store.dart';
 import 'package:sondr/shared/cached_photo.dart';
 
-/// A cold start must paint Profile complete: the newest photo and the
-/// strip read from the local cache, decoded behind the splash.
+/// A cold start must paint Profile's hero on its first frame: the newest
+/// photo read from the local cache and decoded behind the splash. The
+/// milestone strip it used to build and decode as well is gone (build
+/// 124): Profile has not drawn one since 123.
 void main() {
   const photo = Photo(
     taskId: 't', taskName: 'T', dayKey: '2026-10-01', timestamp: 7,
@@ -83,7 +87,6 @@ void main() {
             ),
             friendshipsProvider.overrideWith((ref) => Stream.value(const <Friendship>[])),
             sessionStoreProvider.overrideWithValue(_NoStore()),
-            milestoneStripProvider.overrideWith((ref) async => const <MilestoneStripEntry>[]),
             galleryPreviewProvider.overrideWith(gallery),
             if (precache != null) bootPrecacheProvider.overrideWith((ref) => precache),
             // Nothing to show before Home: the gate waits for that decision,
@@ -157,6 +160,35 @@ void main() {
       expect(handed, [{'a'}, {'a', 'b'}]);
     });
 
+    testWidgets(
+        'a launch reads nothing for the milestone strip: no task\'s photos, no stretch, no collage\'s photos, no earliest photo',
+        (tester) async {
+      ignoreFirebaseAbsence();
+      // A task two milestones in, with a photo in its first stretch: what
+      // the strip was built from, every launch, until build 124.
+      final store = _CountingPhotos([photo]);
+      await tester.pumpWidget(app(
+        gallery: (ref) async => [photo],
+        precache: (context, urls) async {},
+        extra: [
+          photosRepositoryProvider.overrideWithValue(store),
+          tasksRepositoryProvider.overrideWithValue(_Tasks([
+            Task(id: 't', name: 'T', secondsByDay: const {'2026-10-01': 45 * 3600}),
+          ])),
+        ],
+      ));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(MainShell), findsOneWidget);
+      expect(
+        store.asked.where(_CountingPhotos.strip.contains),
+        isEmpty,
+        reason: 'the strip\'s reads: ${store.asked}',
+      );
+    });
+
     testWidgets('after boot, the hero photo is already in the image cache', (
       tester,
     ) async {
@@ -224,6 +256,69 @@ class _SourcePhotos implements PhotosRepository {
 
   @override
   Future<List<Photo>> photosRecent(int limit) => photosRecentFrom(limit);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A photo store that writes down what it was asked for.
+class _CountingPhotos implements PhotosRepository {
+  _CountingPhotos(this.photos);
+  final List<Photo> photos;
+  final List<String> asked = [];
+
+  /// What the milestone strip read, and nothing at launch reads now.
+  static const strip = {'photosForTask', 'photosForBand', 'photosByIds', 'earliestPhotoTime'};
+
+  @override
+  Future<List<Photo>> photosRecentFrom(int limit, {Source source = Source.serverAndCache}) async {
+    asked.add('photosRecent');
+    return photos.take(limit).toList();
+  }
+
+  @override
+  Future<List<Photo>> allPhotosFrom({Source source = Source.serverAndCache}) async {
+    asked.add('allPhotos');
+    return photos;
+  }
+
+  @override
+  Future<List<Photo>> photosForTaskFrom(String taskId, {Source source = Source.serverAndCache}) async {
+    asked.add('photosForTask');
+    return [for (final p in photos) if (p.taskId == taskId) p];
+  }
+
+  @override
+  Future<List<Photo>> photosForBandFrom(String taskId, int milestoneHours, {Source source = Source.serverAndCache}) async {
+    asked.add('photosForBand');
+    return [for (final p in photos) if (p.taskId == taskId) p];
+  }
+
+  @override
+  Future<List<Photo>> photosByIdsFrom(List<String> ids, {Source source = Source.serverAndCache}) async {
+    asked.add('photosByIds');
+    return [for (final p in photos) if (ids.contains(p.id)) p];
+  }
+
+  @override
+  Future<DateTime?> earliestPhotoTime() async {
+    asked.add('earliestPhotoTime');
+    return photos.isEmpty ? null : photos.last.capturedAt;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    asked.add('$invocation');
+    return super.noSuchMethod(invocation);
+  }
+}
+
+class _Tasks implements TasksRepository {
+  _Tasks(this.tasks);
+  List<Task> tasks;
+
+  @override
+  Future<List<Task>> fetchAll() async => List.of(tasks);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

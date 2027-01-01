@@ -133,9 +133,14 @@ Future<void> runCaptureFlow(
     final shotFile = shot == null ? null : await _materialise(shot, 'preview');
     final profile = await ref.read(currentProfileProvider.future);
     if (!context.mounted) return;
+    // The task as it stands now, the session just stopped credited.
+    final finishable = finishableAfterSession(
+      ref.read(tasksProvider).value?.where((t) => t.id == taskId).firstOrNull,
+    );
     final outcome = await Navigator.of(context).push<ReviewOutcome>(
       MaterialPageRoute(
         builder: (_) => CaptureReviewScreen(
+          finish: finishable,
           shotUrl: shotFile?.uri.toString(),
           taskName: taskName,
           sessionSeconds: sessionSeconds,

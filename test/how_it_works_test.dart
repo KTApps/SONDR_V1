@@ -1,3 +1,5 @@
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:sondr/features/auth/auth_repository.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -180,6 +182,7 @@ void main() {
       addTearDown(tester.view.reset);
       await tester.pumpWidget(
         ProviderScope(
+          overrides: [authRepositoryProvider.overrideWithValue(_NoAccount())],
           child: MaterialApp(
             theme: AppTheme.dark(),
             builder: (context, child) => MediaQuery(
@@ -241,4 +244,13 @@ void main() {
       });
     }
   });
+}
+
+/// More asks whose account it is for its foot; these tests have nobody.
+class _NoAccount implements AuthRepository {
+  @override
+  User? get currentUser => null;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

@@ -12,7 +12,6 @@ import '../friends/friends_repository.dart';
 import '../photos/photos_repository.dart';
 import '../friends/audience_widen.dart';
 import '../profile/friend_mirror.dart';
-import '../profile/milestone_strip.dart';
 import '../profile/public_profile.dart';
 import '../habits/habits_providers.dart';
 import '../links/invite_link_listener.dart';
@@ -36,10 +35,16 @@ class BootGate extends ConsumerStatefulWidget {
   ConsumerState<BootGate> createState() => _BootGateState();
 }
 
-/// Decode Profile's photos behind the splash: the hero, the strip's tiles
-/// and the newest photos its stretches would show. Resolves when they are
-/// decoded or when [kBootPrecacheTimeout] has passed, whichever is first —
-/// the splash is held for a moment, never for a network.
+/// Decode Profile's hero behind the splash. Resolves when it is decoded or
+/// when [kBootPrecacheTimeout] has passed, whichever is first — the splash
+/// is held for a moment, never for a network.
+///
+/// It used to decode the milestone strip's tiles as well, and to build the
+/// strip to know them: for every task with a milestone, all of its photos,
+/// then the same photos again for each milestone and each milestone's
+/// collage photos by id — every launch, for a strip Profile stopped
+/// drawing in build 123. Profile's grid reads its own data once
+/// (workDataProvider) and is not waited for here.
 ///
 /// A provider so a test can stand in for it.
 final bootPrecacheProvider =
@@ -135,26 +140,21 @@ class _BootGateState extends ConsumerState<BootGate> {
     if (!_ready) {
       final tasks = ref.watch(tasksProvider);
       final habits = ref.watch(habitsProvider);
-      // Profile's photos too: the hero and the strip are read local-first,
-      // so this is the cache answering, not a network. Their images are
-      // then decoded before the splash lifts, so Profile's first frame is
-      // complete — nothing lands a moment later.
+      // Profile's hero too: its photo is read local-first, so this is the
+      // cache answering, not a network. It is then decoded before the
+      // splash lifts, so the hero is there on Profile's first frame.
       final gallery = ref.watch(galleryPreviewProvider);
-      final strip = ref.watch(milestoneStripProvider);
 
       // Onboarding or "What's new" decided too, so neither lands a moment
       // after Home. Settled either way: one that cannot be decided is one
       // that is not shown, never a reason to lift early.
       final firstRun = ref.watch(firstRunProvider);
 
-      final anyError = tasks.hasError ||
-          habits.hasError ||
-          gallery.hasError ||
-          strip.hasError;
+      final anyError =
+          tasks.hasError || habits.hasError || gallery.hasError;
       final allLoaded = tasks.hasValue &&
           habits.hasValue &&
           gallery.hasValue &&
-          strip.hasValue &&
           (firstRun.hasValue || firstRun.hasError);
       if (anyError) {
         // Can't setState during build — lift after this frame.
@@ -162,9 +162,6 @@ class _BootGateState extends ConsumerState<BootGate> {
       } else if (allLoaded && !_warming) {
         final urls = <String>[
           for (final p in gallery.value!.take(1)) p.photoUrl,
-          for (final e in strip.value!) e.photo.photoUrl,
-          for (final e in strip.value!)
-            for (final p in e.detail.photos) p.photoUrl,
         ];
         WidgetsBinding.instance
             .addPostFrameCallback((_) => _warmThenLift(urls));

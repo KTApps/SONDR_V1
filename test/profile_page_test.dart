@@ -15,7 +15,6 @@ import 'package:sondr/features/photos/models/collage.dart';
 import 'package:sondr/features/photos/models/photo.dart';
 import 'package:sondr/features/photos/collages_repository.dart';
 import 'package:sondr/features/photos/photos_repository.dart';
-import 'package:sondr/features/profile/milestone_strip.dart';
 import 'package:sondr/features/profile/profile_providers.dart';
 import 'package:sondr/features/profile/profile_photo.dart';
 import 'package:sondr/features/profile/profile_screen.dart';
@@ -203,18 +202,6 @@ void main() {
             ),
             collagePhotosProvider.overrideWith(
               (ref, key) async => milestonePhotos,
-            ),
-            milestoneStripProvider.overrideWith(
-              (ref) async => [
-                for (final p in milestonePhotos)
-                  MilestoneStripEntry(
-                    task: _task('t', seconds: 20 * 3600),
-                    bandHours: 20,
-                    photo: p,
-                    crossedAt: p.timestamp,
-                    detail: BandDetail(collage: null, photos: [p]),
-                  ),
-              ],
             ),
             friendshipsProvider.overrideWith(
               (ref) => Stream.value(friendships),

@@ -273,6 +273,8 @@ void main() {
       await pump(tester, user: _Account());
       await openSheet(tester);
       expect(sheetLabels(tester), [
+        // The foot of the sheet, which is drawn first: whose account it is.
+        'Signed in · tanaka@example.com',
         'Support',
         'Privacy',
         'Terms',

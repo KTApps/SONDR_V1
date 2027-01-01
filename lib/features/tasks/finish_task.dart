@@ -102,11 +102,17 @@ final finishClockProvider = Provider<DateTime Function()>((ref) => DateTime.now)
 /// (so a task from long before this build finishes as well as a new one),
 /// the session log where it reaches, and its photos. Returns whether the
 /// task was finished.
+///
+/// [onConfirmed] runs once Finish is chosen and before anything is
+/// written — the after-session screen keeps its photo there, so the photo
+/// is among the task's when they are gathered. If it answers false the
+/// task is not finished.
 Future<bool> askToFinishTask(
   BuildContext context,
   WidgetRef ref,
-  Task task,
-) async {
+  Task task, {
+  Future<bool> Function()? onConfirmed,
+}) async {
   // Everything after the first await is done through the container: the
   // row that asked leaves the list the moment its task is finished.
   final container = ProviderScope.containerOf(context, listen: false);
@@ -121,6 +127,7 @@ Future<bool> askToFinishTask(
     confirmLabel: kFinishLabel,
   );
   if (!ok) return false;
+  if (onConfirmed != null && !await onConfirmed()) return false;
 
   // A finished task is not the one being worked on.
   if (container.read(selectedTaskIdProvider) == task.id) {

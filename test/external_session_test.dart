@@ -191,6 +191,183 @@ void main() {
     });
   });
 
+  // Build 123: the Lock Screen's Pause and Resume need no unlock, so they
+  // are tapped far more, and very often with no app behind them at all —
+  // the phone in a pocket, the app long since ended by iOS. Whatever the
+  // buttons wrote is all there is when the app next opens: a new process,
+  // nothing in memory, one stored session.
+  group('paused and resumed with the app not running', () {
+    /// The app starts a session, then goes away entirely.
+    Future<void> startedThenKilled() async {
+      final c = ProviderContainer(
+        overrides: [
+          nowProvider.overrideWithValue(() => now),
+          sessionStoreProvider.overrideWithValue(store),
+          tasksRepositoryProvider.overrideWithValue(tasks),
+          liveActivityProvider.overrideWithValue(card),
+        ],
+      );
+      c.read(selectedTaskIdProvider.notifier).select('t1');
+      await c.read(tasksProvider.future);
+      final timer = c.read(timerControllerProvider.notifier);
+      await timer.restored;
+      await timer.start();
+      c.dispose();
+    }
+
+    /// The next launch: a new container, and only the store to go on.
+    Future<(ProviderContainer, TimerController)> relaunched() async {
+      final c = container();
+      c.read(selectedTaskIdProvider.notifier).select('t1');
+      await c.read(tasksProvider.future);
+      final timer = c.read(timerControllerProvider.notifier);
+      await timer.restored;
+      return (c, timer);
+    }
+
+    test('paused on the Lock Screen: the next launch finds it paused, '
+        'at the moment of the tap', () async {
+      await startedThenKilled();
+      pausedFromTheLockScreen(t0.add(const Duration(minutes: 40)));
+      now = t0.add(const Duration(hours: 5));
+
+      final (_, timer) = await relaunched();
+
+      expect(timer.state.status, TimerStatus.paused);
+      expect(timer.state.sessionElapsed, const Duration(minutes: 40));
+      expect(timer.shouldAskStillGoing, isFalse);
+      expect(store.saved!.pausedAt, t0.add(const Duration(minutes: 40)),
+          reason: 'the launch moved the pause');
+    });
+
+    test('paused and resumed twice: the next launch is running, and has '
+        'counted every minute once', () async {
+      await startedThenKilled();
+      // 09:00 start. Out 10:00–10:30 and 11:00–13:00; opened at 14:00.
+      pausedFromTheLockScreen(t0.add(const Duration(hours: 1)));
+      resumedFromTheLockScreen(t0.add(const Duration(hours: 1, minutes: 30)));
+      pausedFromTheLockScreen(t0.add(const Duration(hours: 2)));
+      resumedFromTheLockScreen(t0.add(const Duration(hours: 4)));
+      now = t0.add(const Duration(hours: 5));
+
+      final (_, timer) = await relaunched();
+
+      expect(timer.state.status, TimerStatus.running);
+      expect(
+        timer.state.sessionElapsed,
+        const Duration(hours: 2, minutes: 30),
+        reason: 'five hours on the clock, two and a half of them paused',
+      );
+      expect(timer.clock!.startedAt, t0, reason: 'still the one session');
+      expect(timer.clock!.pauses, hasLength(2));
+    });
+
+    test('…and Stop logs exactly that, once', () async {
+      await startedThenKilled();
+      pausedFromTheLockScreen(t0.add(const Duration(hours: 1)));
+      resumedFromTheLockScreen(t0.add(const Duration(hours: 1, minutes: 30)));
+      pausedFromTheLockScreen(t0.add(const Duration(hours: 2)));
+      resumedFromTheLockScreen(t0.add(const Duration(hours: 4)));
+      now = t0.add(const Duration(hours: 5));
+      final (_, timer) = await relaunched();
+
+      final outcome = await timer.stop();
+
+      expect(outcome.loggedSeconds, 2 * 3600 + 30 * 60);
+      expect(
+        tasks.tasks.single.totalSeconds,
+        2 * 3600 + 30 * 60,
+        reason: 'the task was credited more, or less, than was worked',
+      );
+      expect(store.saved, isNull);
+      // A second Stop — the card's link arriving as the button is tapped —
+      // has nothing left to log.
+      expect((await timer.stop()).loggedSeconds, 0);
+      expect(tasks.tasks.single.totalSeconds, 2 * 3600 + 30 * 60);
+    });
+
+    test('paused on the Lock Screen and stopped in the app: the pause is '
+        'where the session ended', () async {
+      await startedThenKilled();
+      pausedFromTheLockScreen(t0.add(const Duration(minutes: 25)));
+      now = t0.add(const Duration(hours: 7));
+      final (_, timer) = await relaunched();
+
+      final outcome = await timer.stop();
+
+      expect(outcome.loggedSeconds, 25 * 60);
+      expect(tasks.tasks.single.totalSeconds, 25 * 60);
+    });
+
+    test('resumed on the Lock Screen, paused again in the app: one total, '
+        'both pauses in it', () async {
+      await startedThenKilled();
+      pausedFromTheLockScreen(t0.add(const Duration(minutes: 10)));
+      resumedFromTheLockScreen(t0.add(const Duration(minutes: 30)));
+      now = t0.add(const Duration(minutes: 45));
+      final (_, timer) = await relaunched();
+
+      await timer.pause();
+      await pumpEventQueue(); // the pause is written down
+      now = t0.add(const Duration(hours: 1));
+      await timer.start(); // Resume, in the app
+      await pumpEventQueue();
+
+      expect(timer.clock!.pausedTotal, const Duration(minutes: 35));
+      expect(timer.state.status, TimerStatus.running);
+      now = t0.add(const Duration(hours: 2));
+      expect(
+        store.saved!.elapsedAt(now),
+        const Duration(hours: 1, minutes: 25),
+        reason: 'two hours, less twenty minutes out and fifteen more',
+      );
+    });
+
+    test('a tap while the app is open and one while it is not: the app '
+        'never counts over the Lock Screen\'s pause', () async {
+      // Open, counting in memory.
+      final timer = await running();
+      now = t0.add(const Duration(minutes: 20));
+      pausedFromTheLockScreen(now);
+      // The app's own ticker would have gone on; the stored pause is the
+      // truth when it next looks.
+      now = t0.add(const Duration(hours: 1));
+      await timer.sync();
+      expect(timer.state.sessionElapsed, const Duration(minutes: 20));
+      resumedFromTheLockScreen(now);
+      now = t0.add(const Duration(hours: 1, minutes: 10));
+      await timer.sync();
+      expect(timer.state.status, TimerStatus.running);
+      expect(timer.state.sessionElapsed, const Duration(minutes: 30));
+    });
+
+    test('a part already credited is not credited again after Lock Screen '
+        'taps', () async {
+      await startedThenKilled();
+      // A save that was made and the session kept (a failed sign-out
+      // save): the first hour is the task's already.
+      store.saved = store.saved!.copyWith(
+        creditedUntil: [t0.add(const Duration(hours: 1))],
+      );
+      tasks.tasks[0] = tasks.tasks[0].crediting(Task.sessionKey(t0), 3600, t0);
+      pausedFromTheLockScreen(t0.add(const Duration(hours: 2)));
+      resumedFromTheLockScreen(t0.add(const Duration(hours: 3)));
+      now = t0.add(const Duration(hours: 4));
+      final (_, timer) = await relaunched();
+
+      expect(store.saved!.creditedUntil, [t0.add(const Duration(hours: 1))],
+          reason: 'the buttons carry `credited` across untouched');
+      await timer.stop();
+
+      expect(
+        tasks.tasks.single.totalSeconds,
+        3 * 3600,
+        reason: 'four hours on the clock, one paused: three in all with the '
+            'hour already the task\'s, not four or five',
+      );
+    });
+  });
+
   testWidgets('an external pause stops the ticker', (tester) async {
     // Nothing visible changes if the ticker keeps running over a paused
     // session — elapsed is frozen either way. What it leaves behind is a

@@ -8,7 +8,8 @@ import 'tasks_repository.dart';
 /// as the [Task] model, so the per-day pie split and milestone maths are
 /// unchanged. A numeric `createdAt` preserves insertion order so a task keeps
 /// its ring tone across days.
-class FirestoreTasksRepository implements TasksRepository, TaskFieldWrites {
+class FirestoreTasksRepository
+    implements TasksRepository, TaskFieldWrites, TaskFinishWrites {
   FirestoreTasksRepository({required this.db, required this.uid});
 
   final FirebaseFirestore db;
@@ -127,5 +128,14 @@ class FirestoreTasksRepository implements TasksRepository, TaskFieldWrites {
   @override
   Future<void> setArchived(String taskId, bool archived) async {
     await _col.doc(taskId).update({'archived': archived});
+  }
+
+  @override
+  Future<void> setFinished(String taskId, DateTime? at) async {
+    await _col.doc(taskId).update({
+      'finishedAt': at == null
+          ? FieldValue.delete()
+          : at.millisecondsSinceEpoch,
+    });
   }
 }

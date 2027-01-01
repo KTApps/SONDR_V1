@@ -12,7 +12,20 @@ import '../../core/backend.dart';
 /// actor only the kind of notice their action permits, and only to people
 /// it concerns — a friend, the person asked, the one who asked, the one
 /// who invited. Never to yourself.
-enum NotificationType { request, accepted, like, comment, reply, milestone, invite }
+///
+/// `finished` (build 123): a friend finished a task. Written by the server
+/// only, as milestone notices are; a build before it does not know the
+/// type and leaves the notice out.
+enum NotificationType {
+  request,
+  accepted,
+  like,
+  comment,
+  reply,
+  milestone,
+  invite,
+  finished,
+}
 
 @immutable
 class AppNotification {

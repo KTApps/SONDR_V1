@@ -32,6 +32,7 @@ class SinglePostScreen extends StatelessWidget {
     };
     final line = switch (post) {
       final MilestonePost p => milestoneLine(p, now: now),
+      // On its own, and as old as it likes: no day, the line it always had.
       final SessionPost p => dayLine(DayItem([p]), now: now),
     };
     return Scaffold(

@@ -13,10 +13,10 @@ import 'deletable_post_card.dart';
 import 'milestone_card.dart';
 import 'post_card_chrome.dart';
 
-/// The feed: each friend's last day on one card, and every milestone on its
-/// own, newest first — a day sorted by its newest photo, so a new one
-/// brings that person to the top. Above every card, who posted it and one
-/// line about it. Scrolling near the end reads the next page of
+/// The feed: the last week, a card for each friend's each day, and every
+/// milestone on its own, newest first — a day sorted by its newest photo,
+/// so a new one brings that person to the top. Above every card, who
+/// posted it and one line about it, which for a day begins with the day. Scrolling near the end reads the next page of
 /// milestones.
 class FeedView extends ConsumerWidget {
   const FeedView({super.key, required this.posts});
@@ -26,8 +26,8 @@ class FeedView extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final now = ref.watch(feedNowProvider)();
-    // Re-drawn with the cutoff, so a photo past its day goes as the feed
-    // is asked again, not only when the app is opened.
+    // Re-drawn with the cutoff, so a photo past its week goes, and a day
+    // becomes "Yesterday", while the app is open and not only when opened.
     ref.watch(feedCutoffProvider);
     final items = feedItems(posts, now: now);
     if (items.isEmpty) return const _Empty();

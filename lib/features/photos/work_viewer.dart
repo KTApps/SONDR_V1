@@ -17,7 +17,10 @@ import '../feed/widgets/session_card.dart';
 import '../history/calendar_filter.dart';
 import 'capture_flow.dart';
 import 'milestone_edit.dart';
+import 'models/collage.dart';
 import 'models/photo.dart';
+import '../tasks/finished.dart';
+import '../tasks/tasks_providers.dart';
 import '../profile/public_profile.dart' show liveHandle, liveName;
 import 'photo_refresh.dart';
 import 'your_work.dart';
@@ -312,6 +315,103 @@ class WorkMilestoneViewer extends ConsumerWidget {
                 milestoneHours: m.hours,
                 bandPhotos: m.photos,
                 reachedAt: m.at,
+              );
+              if (shared && context.mounted) invalidatePhotoViews(ref);
+            },
+          ),
+      ],
+    );
+  }
+}
+
+/// Open a finished task as its post (build 123).
+Future<void> showWorkFinished(BuildContext context, WorkFinished finished) =>
+    Navigator.of(context).push(
+      _solidRoute((_) => WorkFinishedViewer(finished: finished)),
+    );
+
+/// A finished task as a card when it has no post to show: its photos, its
+/// whole time, and what its record says of its days and sessions. A record
+/// with none of that (or a task since deleted) simply says less.
+FinishedPost finishedCardPost(WorkFinished f) => FinishedPost(
+  id: 'finished-${f.taskId}',
+  authorUid: '',
+  author: const PostAuthor(username: '', displayName: ''),
+  createdAt: f.at,
+  caption: null,
+  photos: [for (final p in f.photos) PostPhoto(url: p.photoUrl, storagePath: '')],
+  taskName: f.taskName,
+  totalSeconds: f.totalSeconds ?? 0,
+  days: f.collage.days,
+  sessionCount: f.collage.sessions,
+  coverUrl: f.collage.coverUrl,
+  thumbUrl: f.collage.thumbUrl,
+);
+
+/// A finished task, opened from its tile: its post when it was shared, the
+/// card friends would see when it was not — and then Share, the same
+/// Arrange and final look it was offered when it was finished.
+class WorkFinishedViewer extends ConsumerWidget {
+  const WorkFinishedViewer({super.key, required this.finished});
+
+  final WorkFinished finished;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final data = ref.watch(workDataProvider).value;
+    // As it stands now: shared since it was opened.
+    final f = data?.finished.where((x) => x.key == finished.key).firstOrNull ??
+        finished;
+    final share = finishedShare(f, data?.posts);
+    final sharing = ref
+        .watch(sharingMilestonesProvider)
+        .contains('${f.taskId}|${Collage.finishedHours}');
+    final posts = data?.posts;
+    final Post? post = share == WorkShare.linked && posts != null ? posts[f.collage.postId] : null;
+    // Sharing needs the task itself; one deleted since keeps its tile and
+    // its photos, and is not offered.
+    final task = (ref.watch(tasksProvider).value ?? const [])
+        .where((t) => t.id == f.taskId)
+        .firstOrNull;
+    return _ViewerFrame(
+      page: _Page(
+        card: post is MilestonePost
+            ? MilestoneCard(post: post, actions: false)
+            : MilestoneCard(post: finishedCardPost(f), preview: true, actions: false),
+        under: switch (share) {
+          WorkShare.linked => _Comments(postId: f.collage.postId!),
+          WorkShare.unlinked => null,
+          WorkShare.none => sharing ? null : const _OnlyYou(),
+        },
+      ),
+      actions: [
+        SondrAction(label: 'Close', onPressed: () => Navigator.of(context).maybePop()),
+        if (f.photos.isNotEmpty)
+          SondrAction(
+            label: kSeeThePhotos,
+            onPressed: () => showWorkPhotos(context, photos: f.photos, index: 0),
+          ),
+        if (share == WorkShare.none && !sharing && task != null)
+          SondrAction(
+            label: 'Share',
+            onPressed: () async {
+              // Every photo the task has, oldest first, as at the finish.
+              final all = [
+                for (final p in data?.photos ?? const <Photo>[])
+                  if (p.taskId == f.taskId) p,
+              ]..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+              final shared = await shareFinishedTask(
+                context,
+                ref,
+                task: task,
+                stats: FinishedStats(
+                  totalSeconds: f.totalSeconds ?? task.totalSeconds,
+                  days: f.collage.days ?? task.daysSpanned(f.at),
+                  sessions: f.collage.sessions ?? 0,
+                  photos: all.length,
+                ),
+                photos: all,
+                finishedAt: f.at,
               );
               if (shared && context.mounted) invalidatePhotoViews(ref);
             },

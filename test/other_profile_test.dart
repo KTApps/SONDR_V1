@@ -13,6 +13,7 @@ import 'package:sondr/features/friends/friends_repository.dart';
 import 'package:sondr/features/friends/models/block.dart';
 import 'package:sondr/features/friends/models/friendship.dart';
 import 'package:sondr/features/profile/friend_status.dart';
+import 'package:sondr/features/photos/your_work_screen.dart';
 import 'package:sondr/features/profile/other_profile_screen.dart';
 import 'package:sondr/features/profile/profile_actions.dart';
 import 'package:sondr/features/profile/profile_metrics.dart';
@@ -339,7 +340,7 @@ void main() {
       expect(find.text('Milestones'), findsNothing);
     });
 
-    testWidgets('a friend: hours, shared milestones, and the three sections', (
+    testWidgets('a friend: hours, milestones and finished, then their shared work — no sections', (
       tester,
     ) async {
       await pump(
@@ -348,57 +349,64 @@ void main() {
         posts: [_milestonePost(0), _milestonePost(1), _sessionPost(0)],
         friendUids: const ['a', 'b'],
       );
-      // Hours, and milestones they have SHARED: two posts.
       expect(find.widgetWithText(ProfileStat, '41'), findsOneWidget);
-      // The stat's label — the milestone tiles' rings say "hours" too.
       expect(
         find.descendant(of: find.byType(ProfileStat), matching: find.text('hours')),
         findsOneWidget,
       );
+      // Milestones they have SHARED: two posts. Nothing finished.
       expect(find.widgetWithText(ProfileStat, '2'), findsOneWidget);
       expect(find.text('milestones'), findsOneWidget);
-      // Three sections, each with its count beside it.
-      expect(find.widgetWithText(ProfileHeading, 'Friends'), findsOneWidget);
-      expect(find.widgetWithText(ProfileHeading, 'Milestones'), findsOneWidget);
-      expect(find.widgetWithText(ProfileHeading, 'Posts'), findsOneWidget);
-      expect(find.widgetWithText(ProfileHeading, '2'), findsNWidgets(2),
-          reason: 'two friends, two milestones');
-      expect(find.widgetWithText(ProfileHeading, '3'), findsOneWidget,
-          reason: 'all three posts');
+      expect(find.widgetWithText(ProfileStat, '0'), findsOneWidget);
+      expect(find.text('finished'), findsOneWidget);
+      // Build 123: the Friends, Milestones and Posts sections are gone.
+      expect(find.byType(ProfileHeading), findsNothing);
+      expect(find.byType(ProfileStripTile), findsNothing);
+      expect(find.text('Milestones'), findsNothing);
+      expect(find.text('Posts'), findsNothing);
+      // Their work instead, by month: October's two milestones, then
+      // September's photo.
+      expect(find.text('October 2026'), findsOneWidget);
+      expect(find.text('2 milestones'), findsOneWidget);
+      expect(find.byType(WorkMomentTile), findsNWidgets(2));
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('friend-tile-s0-0')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('September 2026'), findsOneWidget);
+      expect(find.text('1 photo'), findsOneWidget);
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 2000));
+      await tester.pumpAndSettle();
       // The invitation is for people who are not friends.
       expect(
         find.text('Add each other as friends to see posts and milestones.'),
         findsNothing,
       );
-      // Two strips: two milestone tiles and three post tiles.
-      expect(find.byType(ProfileStripTile), findsNWidgets(5));
       // The newest shared milestone photo is in the ring, not their initial.
       expect(find.text('C'), findsNothing);
-      expect(
-        find.text('Friends'),
-        findsNWidgets(2),
-        reason: 'the status line, and the section heading of the same name',
-      );
+      // The status line — there is no heading of the same name any more.
+      expect(find.text('Friends'), findsOneWidget);
       expect(find.text('Remove'), findsOneWidget);
       expect(find.text('Block'), findsOneWidget);
     });
 
-    testWidgets('a post with no photo is counted and not pictured', (
+    testWidgets('a milestone post with no photo is still a tile; a session with none has nothing to picture', (
       tester,
     ) async {
       await pump(
         tester,
         friendships: [_friendship()],
-        posts: [_milestonePost(0, photo: false), _sessionPost(0)],
+        posts: [_milestonePost(0, photo: false), _sessionPost(0, photo: false)],
       );
-      // One milestone, two posts — and one tile, in the Posts strip only.
-      expect(find.widgetWithText(ProfileHeading, '1'), findsOneWidget);
-      expect(find.widgetWithText(ProfileHeading, '2'), findsOneWidget);
       expect(find.widgetWithText(ProfileStat, '1'), findsOneWidget);
-      expect(find.byType(ProfileStripTile), findsNWidgets(1));
+      expect(find.byType(WorkMomentTile), findsOneWidget);
+      expect(find.text('20h'), findsOneWidget);
+      expect(find.text('1 milestone'), findsOneWidget);
+      expect(find.text('September 2026'), findsNothing);
     });
 
-    testWidgets('a hundred posts is where the count stops counting', (
+    testWidgets('a hundred posts is where a count stops counting', (
       tester,
     ) async {
       expect(profileCountLabel(99), '99');
@@ -406,9 +414,17 @@ void main() {
       await pump(
         tester,
         friendships: [_friendship()],
-        posts: [for (var i = 0; i < 100; i++) _sessionPost(i, photo: false)],
+        posts: [
+          for (var i = 0; i < 97; i++) _sessionPost(i % 28, photo: false),
+          _milestonePost(0),
+          _milestonePost(1),
+          _milestonePost(2),
+        ],
       );
-      expect(find.widgetWithText(ProfileHeading, '100+'), findsOneWidget);
+      // The read stops at a hundred: three is "at least three".
+      expect(find.widgetWithText(ProfileStat, '3+'), findsOneWidget);
+      // None is not "at least none".
+      expect(find.widgetWithText(ProfileStat, '0'), findsOneWidget);
     });
 
     testWidgets('Remove friend asks first, and Cancel changes nothing', (
@@ -520,9 +536,10 @@ void main() {
       // A friend with no published copy: milestones still count, hours
       // stay unknown.
       expect(find.text('hours'), findsNothing);
-      expect(find.widgetWithText(ProfileStat, '0'), findsOneWidget,
-          reason: 'no shared milestones yet');
+      expect(find.widgetWithText(ProfileStat, '0'), findsNWidgets(2),
+          reason: 'no shared milestones, nothing finished yet');
       expect(find.text('milestones'), findsOneWidget);
+      expect(find.text('finished'), findsOneWidget);
     });
 
     testWidgets('a published handle wins over the one we were handed', (
@@ -663,18 +680,15 @@ void main() {
       }
     });
 
-    testWidgets('accepting fills the Friends section in, with no relaunch', (
+    testWidgets('accepting brings their work in, with no relaunch', (
       tester,
     ) async {
-      // The real friendUidsProvider, with only its READ faked: before they
-      // accept, the mirror is refused (empty); after, it answers. Nothing
-      // is re-pumped from scratch — the page is the same page.
+      // Nothing is re-pumped from scratch — the page is the same page.
       final factoryBefore = photoImageProviderFactory;
       photoImageProviderFactory = (_) => MemoryImage(tinyPng);
       addTearDown(() => photoImageProviderFactory = factoryBefore);
       final friendships = StreamController<List<Friendship>>();
       addTearDown(friendships.close);
-      var mirror = <String>[];
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
@@ -691,9 +705,12 @@ void main() {
                 hours: 41,
               ),
             ),
-            profilePostsProvider.overrideWith((ref, uid) async => const []),
-            friendMirrorReaderProvider.overrideWithValue(
-              (uid, source) async => mirror,
+            profilePostsProvider.overrideWith(
+              (ref, uid) async => [_milestonePost(0)],
+            ),
+            // When we became friends: said only once we are.
+            friendSinceReaderProvider.overrideWithValue(
+              (uid) async => DateTime(2026, 11, 9),
             ),
           ],
           child: MaterialApp(
@@ -705,15 +722,16 @@ void main() {
       friendships.add([_friendship(accepted: false, requestedBy: them)]);
       await tester.pumpAndSettle();
       expect(find.text('Accept'), findsOneWidget);
-      expect(find.widgetWithText(ProfileHeading, 'Friends'), findsNothing);
+      expect(find.byType(WorkMomentTile), findsNothing);
+      expect(find.text('finished'), findsNothing);
+      expect(find.textContaining('Friends since'), findsNothing);
 
-      // They are friends now, and their mirror answers.
-      mirror = ['a', 'b'];
       friendships.add([_friendship()]);
       await tester.pumpAndSettle();
 
-      expect(find.widgetWithText(ProfileHeading, 'Friends'), findsOneWidget);
-      expect(find.widgetWithText(ProfileHeading, '2'), findsOneWidget);
+      expect(find.byType(WorkMomentTile), findsOneWidget);
+      expect(find.text('finished'), findsOneWidget);
+      expect(find.text('Friends since November'), findsOneWidget);
     });
 
     testWidgets('a second tap on the bar never confirms', (tester) async {
@@ -916,51 +934,6 @@ void main() {
       expect(find.byType(ProfileHeading), findsNothing);
       expect(find.byType(ProfileStripTile), findsNothing);
       expect(find.byType(SondrAction), findsNothing);
-    });
-  });
-
-  group('their friends list', () {
-    Future<void> pumpList(WidgetTester tester, {List<String> uids = const ['a', 'b']}) async {
-      tester.view.physicalSize = const Size(390 * 3, 844 * 3);
-      tester.view.devicePixelRatio = 3.0;
-      tester.view.padding = const FakeViewPadding(top: 47 * 3, bottom: 34 * 3);
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            currentUidProvider.overrideWithValue(me),
-            publicProfileProvider.overrideWith(
-              (ref, uid) async => PublicProfile(
-                uid: uid,
-                handle: 'cass',
-                displayName: 'Cass',
-                hours: 3,
-              ),
-            ),
-            friendUidsProvider.overrideWith((ref, uid) async => uids),
-          ],
-          child: MaterialApp(
-            theme: AppTheme.dark(),
-            home: const FriendsOfScreen(uid: them, handle: 'ada'),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-    }
-
-    testWidgets('names nobody — you arrived by tapping Friends', (
-      tester,
-    ) async {
-      await pumpList(tester);
-      expect(find.text('ada’s friends'), findsNothing);
-      expect(find.textContaining('friends'), findsNothing);
-    });
-
-    testWidgets('and the first row has not moved', (tester) async {
-      // Measured on a 13 Pro with the title still there (135.786), before
-      // it was replaced with its own height in empty space.
-      await pumpList(tester);
-      expect(tester.getRect(find.text('cass').first).top, closeTo(135.79, 0.5));
     });
   });
 

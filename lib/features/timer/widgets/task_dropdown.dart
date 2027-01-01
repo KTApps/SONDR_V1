@@ -9,6 +9,8 @@ import '../../tasks/models/task.dart';
 import '../../tasks/tasks_providers.dart';
 import '../../../shared/sondr_prompt.dart';
 import '../../tasks/delete_task.dart';
+import '../../tasks/finish_task.dart';
+import '../../tasks/finished.dart';
 import '../../photos/photo_refresh.dart';
 import '../timer_controller.dart';
 
@@ -330,9 +332,14 @@ class _TaskMenuPanelState extends ConsumerState<_TaskMenuPanel> {
     final tokens = GreyscaleTokens.of(context);
     final theme = Theme.of(context);
     final scale = figmaScale(context);
+    // Active first, then what is finished: done, so not offered to start,
+    // but not put away either. Archived tasks keep their own view.
     final tasks = _archived
         ? ref.watch(archivedTasksProvider)
-        : ref.watch(activeTasksProvider);
+        : [
+            ...ref.watch(activeTasksProvider),
+            ...ref.watch(finishedShelfProvider),
+          ];
 
     // Only the archived view says when it is empty. An empty ACTIVE list is a
     // first run, and "Add Task" directly beneath it is the whole answer.
@@ -463,10 +470,17 @@ class _TaskMenuPanelState extends ConsumerState<_TaskMenuPanel> {
                                 )
                               : SondrSwipeRow(
                           actions: [
-                            if (!_archived)
+                            if (!_archived && !task.finished)
                               _PillTrayAction(
                                 label: 'Rename',
                                 onTap: () => _openRename(task),
+                              ),
+                            // Done with it: beside Archive, which only
+                            // puts a task out of the way.
+                            if (!_archived && !task.finished)
+                              _PillTrayAction(
+                                label: kFinishLabel,
+                                onTap: () => askToFinishTask(context, ref, task),
                               ),
                             _PillTrayAction(
                               label: _archived ? 'Unarchive' : 'Archive',
@@ -481,12 +495,24 @@ class _TaskMenuPanelState extends ConsumerState<_TaskMenuPanel> {
                           child: _TaskPill(
                             scale: scale,
                             label: task.name,
-                            progress: task.milestoneProgress,
+                            // A finished task is not filling toward
+                            // anything: its whole time stands after its
+                            // name instead, and the bar is empty.
+                            progress: !_archived && task.finished
+                                ? 0
+                                : task.milestoneProgress,
+                            finishedTotal: !_archived && task.finished
+                                ? formatFinishedTotal(task.totalSeconds)
+                                : null,
                             // An archived pill is a record, not a choice —
                             // tapping it must not put you back on it. Bring it
                             // back with Unarchive first.
+                            // A finished one cannot be started either:
+                            // tapping it offers to pick it up again.
                             onTap: _archived
                                 ? null
+                                : task.finished
+                                ? () => askToPickUpTask(context, ref, task)
                                 : () => Navigator.of(context).pop(task.id),
                           ),
                         ),
@@ -681,7 +707,13 @@ class _TaskPill extends StatelessWidget {
     required this.label,
     required this.progress,
     required this.onTap,
+    this.finishedTotal,
   });
+
+  /// A finished task's whole time ("7h 43m"), after its name. With it the
+  /// name is in the secondary grey and the time in the tertiary: done,
+  /// and still here.
+  final String? finishedTotal;
 
   /// Shared with [_DraftPill], so an empty pill and a named one cannot drift.
   static const double height = _height;
@@ -748,12 +780,33 @@ class _TaskPill extends StatelessWidget {
               Center(
                 child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: 14 * scale),
-                  child: Text(
-                    label,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: nameStyle,
-                  ),
+                  child: finishedTotal == null
+                      ? Text(
+                          label,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: nameStyle,
+                        )
+                      : Text.rich(
+                          TextSpan(
+                            text: label,
+                            children: [
+                              TextSpan(
+                                text: ' · $finishedTotal',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w400,
+                                  color: tokens.textTertiary,
+                                ),
+                              ),
+                            ],
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: nameStyle.copyWith(
+                            color: tokens.textSecondary,
+                          ),
+                        ),
                 ),
               ),
             ],

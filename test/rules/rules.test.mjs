@@ -3868,3 +3868,125 @@ describe('ended friendships — the record a function writes, and the prune it a
     await assertSucceeds(updateDoc(doc(as(A), 'posts/aPost'), { audience: arrayRemove(B) }));
   });
 });
+
+describe('a task finished — the post, its notice, and the records behind it (build 123)', () => {
+  const finishedPost = (extra = {}) => ({
+    authorUid: A, author: { username: 'tom', displayName: 'Tom' }, type: 'finished',
+    createdAt: serverTimestamp(), caption: null, photos: [], audience: [A, C],
+    likeCount: 0, commentCount: 0, taskName: 'The Hobbit',
+    totalSeconds: 27780, sessionSeconds: 27780, days: 12, sessionCount: 9, photoCount: 14,
+    ...extra,
+  });
+  const notice = (extra = {}) => ({
+    type: 'finished', actorUid: A, actorHandle: 'tom', postId: 'f1', taskName: 'The Hobbit',
+    at: serverTimestamp(), ...extra,
+  });
+
+  before(async () => {
+    await env.clearFirestore();
+    await seed(async (db) => {
+      await setDoc(doc(db, 'friendships/' + pairId(A, C)), {
+        users: [A, C].sort(), status: 'accepted', requestedBy: C,
+      });
+      // What the server writes when a finished post lands.
+      await setDoc(doc(db, 'posts/seeded'), { ...finishedPost(), createdAt: Timestamp.now() });
+      await setDoc(doc(db, 'notifications/' + C + '/items/seeded'), {
+        ...notice({ postId: 'seeded' }), at: Timestamp.now(),
+      });
+    });
+  });
+
+  it('the author posts it, alone, as the app does; it reaches who it names and nobody else', async () => {
+    await assertSucceeds(setDoc(doc(as(A), 'posts/f1'), finishedPost()));
+    await assertSucceeds(getDoc(doc(as(C), 'posts/f1')));
+    await assertFails(getDoc(doc(as(D), 'posts/f1')));
+    const feed = await assertSucceeds(getDocs(query(
+      collection(as(C), 'posts'), where('audience', 'array-contains', C), orderBy('createdAt', 'desc'))));
+    assert.ok(feed.docs.some((d) => d.id === 'f1' && d.data().type === 'finished'));
+  });
+
+  it('nobody posts one as somebody else, or to people without themselves in it', async () => {
+    await assertFails(setDoc(doc(as(C), 'posts/f2'), finishedPost()));
+    await assertFails(setDoc(doc(as(A), 'posts/f3'), finishedPost({ audience: [C] })));
+  });
+
+  it('once posted it stays what it is: not the type, the task or its numbers', async () => {
+    await assertFails(updateDoc(doc(as(A), 'posts/f1'), { type: 'milestone' }));
+    await assertFails(updateDoc(doc(as(A), 'posts/f1'), { totalSeconds: 999999 }));
+    await assertFails(updateDoc(doc(as(A), 'posts/f1'), { taskName: 'War and Peace' }));
+    await assertSucceeds(updateDoc(doc(as(A), 'posts/f1'), { caption: 'Done.' }));
+  });
+
+  it('a friend likes and comments on it as on any post', async () => {
+    const db = as(C);
+    const b = writeBatch(db);
+    b.set(doc(db, 'posts/f1/comments/c1'), {
+      authorUid: C, text: 'Well done', audience: [A, C], createdAt: serverTimestamp(),
+    });
+    b.update(doc(db, 'posts/f1'), { commentCount: increment(1) });
+    await assertSucceeds(b.commit());
+  });
+
+  it('no app writes its notice: not alone, not beside the post, not with hours, not as a milestone', async () => {
+    await assertFails(setDoc(doc(as(A), 'notifications/' + C + '/items/f1'), notice()));
+    const db = as(A);
+    const b = writeBatch(db);
+    b.set(doc(db, 'posts/f9'), finishedPost());
+    b.set(doc(db, 'notifications/' + C + '/items/f9'), notice({ postId: 'f9' }));
+    await assertFails(b.commit());
+    await assertFails(setDoc(doc(as(A), 'notifications/' + C + '/items/f1'), notice({ hours: 7 })));
+    // A finished post is not a milestone post: the milestone notice that
+    // 107 writes beside a milestone cannot ride on it.
+    const b2 = writeBatch(db);
+    b2.set(doc(db, 'posts/f10'), finishedPost());
+    b2.set(doc(db, 'notifications/' + C + '/items/f10'), {
+      type: 'milestone', actorUid: A, actorHandle: 'tom', postId: 'f10', taskName: 'The Hobbit',
+      hours: 7, at: serverTimestamp(),
+    });
+    await assertFails(b2.commit());
+  });
+
+  it('the notice the server wrote: its recipient reads it and clears it, its actor may take it back, nobody edits it', async () => {
+    const mine = await assertSucceeds(getDocs(query(
+      collection(as(C), 'notifications/' + C + '/items'), orderBy('at', 'desc'), limit(50))));
+    assert.ok(mine.docs.some((d) => d.id === 'seeded' && d.data().type === 'finished'));
+    await assertFails(updateDoc(doc(as(C), 'notifications/' + C + '/items/seeded'), { taskName: 'x' }));
+    await assertFails(getDoc(doc(as(D), 'notifications/' + C + '/items/seeded')));
+    await assertSucceeds(getDocs(query(collectionGroup(as(A), 'items'), where('actorUid', '==', A))));
+    await assertSucceeds(deleteDoc(doc(as(C), 'notifications/' + C + '/items/seeded')));
+  });
+
+  it('the author deletes the post', async () => {
+    await assertSucceeds(deleteDoc(doc(as(A), 'posts/seeded')));
+  });
+
+  it('finishing, and picking up again: the task\'s own field, its owner\'s alone', async () => {
+    await seed(async (db) => {
+      // A task as every build so far has written it: no finishedAt.
+      await setDoc(doc(db, 'users/' + A + '/tasks/t1'), {
+        name: 'The Hobbit', secondsByDay: { '2026-12-01': 3600 }, archived: false,
+        creditedSessions: [], createdAt: 1,
+      });
+    });
+    await assertSucceeds(updateDoc(doc(as(A), 'users/' + A + '/tasks/t1'), { finishedAt: 1798000000000 }));
+    const t = await getDoc(doc(as(A), 'users/' + A + '/tasks/t1'));
+    assert.deepEqual(t.data().secondsByDay, { '2026-12-01': 3600 }, 'not a second moved');
+    await assertSucceeds(updateDoc(doc(as(A), 'users/' + A + '/tasks/t1'), { finishedAt: deleteField() }));
+    await assertFails(updateDoc(doc(as(C), 'users/' + A + '/tasks/t1'), { finishedAt: 1 }));
+    await assertFails(getDoc(doc(as(C), 'users/' + A + '/tasks/t1')));
+  });
+
+  it('the finished moment is kept with the milestone collages, and is as private', async () => {
+    const ref = 'users/' + A + '/collages/t1_0';
+    await assertSucceeds(setDoc(doc(as(A), ref), {
+      taskId: 't1', milestoneHours: 0, kind: 'finished', taskName: 'The Hobbit', photoIds: ['t1_1'],
+      edited: false, totalSeconds: 27780, days: 12, sessions: 9, createdAt: Timestamp.now(),
+    }, { merge: true }));
+    await assertSucceeds(updateDoc(doc(as(A), ref), { postId: 'f1', coverUrl: 'u', thumbUrl: 'u' }));
+    const all = await assertSucceeds(getDocs(query(
+      collection(as(A), 'users/' + A + '/collages'), orderBy('createdAt', 'desc'))));
+    assert.deepEqual(all.docs.map((d) => d.id), ['t1_0']);
+    await assertFails(getDoc(doc(as(C), ref)));
+    await assertSucceeds(deleteDoc(doc(as(A), ref)));
+  });
+});

@@ -9,6 +9,7 @@ import '../../shared/blur_sheet.dart';
 import '../habits/habits_providers.dart';
 import '../habits/models/daily_habits.dart';
 import '../photos/models/photo.dart';
+import '../tasks/finished.dart';
 import '../tasks/models/task.dart';
 import '../tasks/tasks_providers.dart';
 
@@ -200,15 +201,23 @@ Future<void> showCalendarFilterSheet(
   required ValueChanged<CalendarFilter?> onChanged,
 }) {
   final active = ref.read(activeTasksProvider);
+  final finished = ref.read(finishedShelfProvider);
   final archived = ref.read(archivedTasksProvider);
   final habits = ref.read(habitsProvider).value?.liveList ?? const [];
 
   BlurView view(BlurSheetHandle handle, CalendarFilterKind tab) {
-    BlurItem item(CalendarFilter f, String name, {bool quiet = false}) {
+    BlurItem item(
+      CalendarFilter f,
+      String name, {
+      bool quiet = false,
+      String? finishedTotal,
+    }) {
       final chosen = f == current;
       return BlurItem(
         label: name,
         quiet: quiet,
+        secondary: finishedTotal != null,
+        detail: finishedTotal == null ? null : '· $finishedTotal',
         weight: chosen ? FontWeight.w700 : FontWeight.w400,
         onTap: () {
           onChanged(chosen ? null : f);
@@ -220,6 +229,13 @@ Future<void> showCalendarFilterSheet(
     final items = tab == CalendarFilterKind.task
         ? [
             for (final t in active) item(CalendarFilter.task(t.id), t.name),
+            // Finished: after the active ones, lighter, with their time.
+            for (final t in finished)
+              item(
+                CalendarFilter.task(t.id),
+                t.name,
+                finishedTotal: formatFinishedTotal(t.totalSeconds),
+              ),
             for (final t in archived)
               item(CalendarFilter.task(t.id), t.name, quiet: true),
           ]
@@ -353,13 +369,16 @@ Future<void> showTaskChoiceSheet(
   required ValueChanged<String?> onChanged,
 }) {
   final active = ref.read(activeTasksProvider);
+  final finished = ref.read(finishedShelfProvider);
   final archived = ref.read(archivedTasksProvider);
   return showBlurSheet(context, (handle) {
-    BlurItem item(Task t, {bool quiet = false}) {
+    BlurItem item(Task t, {bool quiet = false, bool done = false}) {
       final chosen = t.id == current;
       return BlurItem(
         label: t.name,
         quiet: quiet,
+        secondary: done,
+        detail: done ? '· ${formatFinishedTotal(t.totalSeconds)}' : null,
         weight: chosen ? FontWeight.w700 : FontWeight.w400,
         onTap: () {
           onChanged(chosen ? null : t.id);
@@ -370,6 +389,7 @@ Future<void> showTaskChoiceSheet(
 
     final items = [
       for (final t in active) item(t),
+      for (final t in finished) item(t, done: true),
       for (final t in archived) item(t, quiet: true),
     ];
     return BlurView(

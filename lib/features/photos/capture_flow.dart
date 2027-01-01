@@ -16,6 +16,7 @@ import '../feed/models/post.dart';
 import '../feed/share_job.dart';
 import '../feed/share_trace.dart';
 import '../feed/story_builder.dart';
+import '../tasks/finished.dart';
 import '../tasks/models/task.dart';
 import '../tasks/session_log.dart';
 import '../tasks/tasks_providers.dart';
@@ -27,6 +28,7 @@ import 'collages_repository.dart';
 import 'milestone_arrange_screen.dart';
 import 'milestone_arrangement.dart';
 import 'milestone_final_look_screen.dart';
+import 'models/collage.dart';
 import 'models/photo.dart';
 import 'photo_refresh.dart';
 import 'auto_collage.dart';
@@ -64,6 +66,8 @@ Future<void> runCaptureFlow(
   final coverStyles = CoverTextStyles.of(context);
   // A milestone's arrangement outlives a retake.
   Arrangement? arrangement;
+  // So does the lens: Retake reopens the camera that took the photo.
+  final lens = LensMemory();
   // The share's timings, when the debug tools are on.
   ShareTrace? trace;
   // A milestone crossed a second time — time taken off and put back — is
@@ -80,6 +84,7 @@ Future<void> runCaptureFlow(
           taskName: taskName,
           sessionLabel: sessionLabel,
           ringProgress: ringProgress,
+          lens: lens,
         ),
       ),
     );
@@ -288,6 +293,42 @@ Future<bool> shareMilestoneLater(
   return result.shared;
 }
 
+/// Share a finished task: the same Arrange and final look a milestone
+/// gets, from every photo the task has, with its whole time in the ring.
+/// [photos] is the task's, oldest first. Returns whether it was shared.
+///
+/// Nothing is posted without the final look's own Share; "Not now" there
+/// (or Back out of Arrange) leaves the task finished and unshared, and it
+/// can be shared later from where its photos are kept.
+Future<bool> shareFinishedTask(
+  BuildContext context,
+  WidgetRef ref, {
+  required Task task,
+  required FinishedStats stats,
+  required List<Photo> photos,
+  DateTime? finishedAt,
+}) async {
+  final result = await _milestoneJourney(
+    context,
+    ref,
+    shot: null,
+    arrangement: null,
+    taskId: task.id,
+    taskName: task.name,
+    sessionSeconds: 0,
+    cumulativeSeconds: stats.totalSeconds,
+    milestoneHours: Collage.finishedHours,
+    totalHours: stats.totalSeconds ~/ 3600,
+    bandPhotos: photos,
+    coverStyles: CoverTextStyles.of(context),
+    share: ref.read(isGuestProvider) ? ShareState.guest : ShareState.allowed,
+    reachedAt: finishedAt,
+    finished: stats,
+  );
+  if (result.shared) ref.read(pushShareSignalProvider.notifier).shared();
+  return result.shared;
+}
+
 /// Arrange, then the final look, for a milestone. Returns whether the
 /// journey is over (kept or shared) or goes back to the camera (a retake,
 /// with the arrangement to carry on from).
@@ -307,6 +348,7 @@ Future<({bool done, bool shared, Arrangement? arrangement, ShareTrace? trace})> 
   required ShareState share,
   bool alreadyShared = false,
   DateTime? reachedAt,
+  FinishedStats? finished,
 }) async {
   final entries = [
     for (final p in bandPhotos)
@@ -340,6 +382,7 @@ Future<({bool done, bool shared, Arrangement? arrangement, ShareTrace? trace})> 
           milestoneHours: milestoneHours,
           initial: current,
           onKeep: keep,
+          figure: finished?.ring,
         ),
       ),
     );
@@ -376,7 +419,12 @@ Future<({bool done, bool shared, Arrangement? arrangement, ShareTrace? trace})> 
               cumulativeSeconds: cumulativeSeconds,
             ),
     ];
-    final story = await _storyFor(ref, taskId: taskId, milestoneHours: milestoneHours, photos: asPhotos);
+    // A finished task has no band to tell the story of.
+    final story = finished != null
+        ? null
+        : await _storyFor(ref, taskId: taskId, milestoneHours: milestoneHours, photos: asPhotos);
+    // The line under the title. A milestone's is the task's life so far.
+    final lifeStats = finished ?? await _lifeStats(ref, taskId, reachedAt ?? now);
     final previewPhotos = [
       for (var i = 0; i < chosen.length; i++)
         PostPhoto(
@@ -401,6 +449,9 @@ Future<({bool done, bool shared, Arrangement? arrangement, ShareTrace? trace})> 
           alreadyShared: alreadyShared || _milestoneSharing(ref, taskId, milestoneHours),
           segments: story?.segments ?? const [],
           unit: story?.unit,
+          finished: finished,
+          days: lifeStats?.days,
+          sessionCount: lifeStats?.sessions,
           onKeep: keep,
           onShare: (ref, caption) async {
             // The post is prepared on the phone, as arranged — the cover
@@ -424,6 +475,8 @@ Future<({bool done, bool shared, Arrangement? arrangement, ShareTrace? trace})> 
               totalHours: totalHours,
               story: story,
               coverStyles: coverStyles,
+              finished: finished,
+              lifeStats: lifeStats,
             );
             return trace != null;
           },
@@ -441,6 +494,23 @@ Future<({bool done, bool shared, Arrangement? arrangement, ShareTrace? trace})> 
       case FinalLookOutcomeKind.shared:
         return (done: true, shared: true, arrangement: current, trace: trace);
     }
+  }
+}
+
+/// How long [taskId] had been going at [at], and in how many sessions —
+/// the line a milestone post carries from build 123. Null when the task
+/// cannot be found, or has no time: the post then has no such line.
+Future<FinishedStats?> _lifeStats(WidgetRef ref, String taskId, DateTime at) async {
+  try {
+    final task = (ref.read(tasksProvider).value ?? const <Task>[])
+        .where((t) => t.id == taskId)
+        .firstOrNull;
+    if (task == null || task.totalSeconds <= 0) return null;
+    final log = await ref.read(sessionLogProvider).forTask(taskId);
+    return FinishedStats.of(task, log, at: at);
+  } catch (e) {
+    debugPrint('SONDR milestone stats unread: ${e.runtimeType}');
+    return null;
   }
 }
 
@@ -536,6 +606,8 @@ Future<ShareTrace?> _beginShare(
   DateTime? milestoneAt,
   int? totalHours,
   MilestoneStory? story,
+  FinishedStats? finished,
+  FinishedStats? lifeStats,
 }) async {
   final runner = ref.read(shareJobRunnerProvider);
   if (runner == null) return null;
@@ -589,6 +661,10 @@ Future<ShareTrace?> _beginShare(
       unit: story?.unit,
       shotTimestamp: shot == null ? null : shotTs,
       bandSeconds: type == PostType.session ? bandSecondsAfter(cumulativeSeconds) : null,
+      finishedSeconds: finished?.totalSeconds,
+      days: type == PostType.milestone ? (finished ?? lifeStats)?.days : null,
+      sessionCount: type == PostType.milestone ? (finished ?? lifeStats)?.sessions : null,
+      photoCount: finished?.photos,
     );
     runner.coverStyles = coverStyles;
     trace.mark('job built');

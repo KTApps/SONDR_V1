@@ -24,6 +24,7 @@ void main() {
     _FakeFlash? screenFlash,
     String? taskName = 'Spanish',
     String sessionLabel = '1h 20m',
+    LensMemory? lens,
   }) async {
     tester.view.physicalSize = const Size(w13 * 3, h13 * 3);
     tester.view.devicePixelRatio = 3.0;
@@ -55,6 +56,7 @@ void main() {
           session: fake,
           onOpenSettings: onOpenSettings,
           screenFlash: screenFlash ?? _FakeFlash(),
+          lens: lens,
         ),
       ),
     );
@@ -197,6 +199,71 @@ void main() {
       CaptureFlash.auto,
       CaptureFlash.off,
     ]);
+  });
+
+  group('Retake reopens the camera that took the photo', () {
+    // One journey, one LensMemory: each return to the camera builds a new
+    // screen, and the new one opens where the last shot was taken.
+    testWidgets('a selfie, then Retake: the front camera, not the rear', (
+      tester,
+    ) async {
+      final lens = LensMemory();
+      final first = await pumpCamera(tester, lens: lens);
+      expect(first.starts, [false], reason: 'a journey begins on the rear');
+      await tester.tap(find.text('Flip'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(kShutterKey));
+      await tester.pumpAndSettle();
+      expect(first.captures, 1);
+      expect(lens.front, isTrue);
+
+      // Retake: the camera again, a new screen.
+      await tester.pumpWidget(const SizedBox());
+      final again = await pumpCamera(tester, lens: lens);
+      expect(again.starts, [true], reason: 'front stays front');
+      expect(again.isFront, isTrue);
+      // The front camera's two flash settings, as after a flip.
+      expect(find.text('Flash off'), findsOneWidget);
+    });
+
+    testWidgets('a rear shot, then Retake: the rear', (tester) async {
+      final lens = LensMemory();
+      await pumpCamera(tester, lens: lens);
+      await tester.tap(find.byKey(kShutterKey));
+      await tester.pumpAndSettle();
+      expect(lens.front, isFalse);
+      await tester.pumpWidget(const SizedBox());
+      final again = await pumpCamera(tester, lens: lens);
+      expect(again.starts, [false]);
+    });
+
+    testWidgets('flipped but not shot: nothing is remembered', (tester) async {
+      final lens = LensMemory();
+      await pumpCamera(tester, lens: lens);
+      await tester.tap(find.text('Flip'));
+      await tester.pumpAndSettle();
+      expect(lens.front, isFalse, reason: 'only a photo taken decides');
+    });
+
+    testWidgets('front, flipped back to the rear and shot: the rear', (
+      tester,
+    ) async {
+      final lens = LensMemory(front: true);
+      final fake = await pumpCamera(tester, lens: lens);
+      expect(fake.starts, [true]);
+      await tester.tap(find.text('Flip'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(kShutterKey));
+      await tester.pumpAndSettle();
+      expect(lens.front, isFalse);
+    });
+
+    testWidgets('a camera given no memory opens on the rear, as before', (
+      tester,
+    ) async {
+      final fake = await pumpCamera(tester);
+      expect(fake.starts, [false]);
+    });
   });
 
   group('the front camera', () {

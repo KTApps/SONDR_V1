@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -7,133 +5,99 @@ import '../../core/backend.dart';
 import '../../core/theme/greyscale_tokens.dart';
 import '../../core/theme/spacing.dart';
 import '../../core/utils/figma_scale.dart';
-import '../debug/position_readout.dart';
 import '../../shared/cached_photo.dart';
 import '../../shared/ring/progress_ring.dart';
 import '../../shared/ring/ring_metrics.dart';
-import '../../shared/sideways_drag.dart';
+import '../../shared/sondr_action.dart';
+import '../../shared/sondr_error.dart';
 import '../auth/account_screen.dart';
 import '../auth/account_switch.dart';
-import '../auth/guest_prompts.dart';
+import '../auth/auth_landing.dart';
+import '../auth/handle_screen.dart';
 import '../auth/models/profile.dart';
+import '../auth/more_sheet.dart';
 import '../auth/profile_repository.dart';
-import '../friends/friends_repository.dart';
-import '../friends/friends_screen.dart';
-import '../habits/habits_providers.dart';
-import '../feed/widgets/milestone_cover.dart';
-import '../photos/your_work_screen.dart';
-import '../shell/main_shell.dart';
+import '../debug/position_readout.dart';
 import '../photos/models/photo.dart';
 import '../photos/photos_repository.dart';
-import '../photos/photo_viewer_sets.dart';
-import '../photos/photo_viewer.dart';
-import '../tasks/models/task.dart';
-import '../tasks/tasks_providers.dart';
-import 'milestone_strip.dart';
+import '../photos/your_work_screen.dart';
+import '../shell/main_shell.dart';
+import '../tasks/finished.dart';
+import 'friends_line.dart';
 import 'profile_metrics.dart';
 import 'profile_photo.dart';
 import 'profile_providers.dart';
 
 // Photo tints — the near-raw whisper the day-detail thumbnails use, so the
-// hero's face and the milestone strip sit in the same family as every other
-// photo surface.
+// hero's face sits in the same family as every other photo surface.
 const double _kPhotoSaturation = kProfilePhotoSaturation;
 const Color _kPhotoTint = kProfilePhotoTint;
 
-/// The Milestones strip: four equal squares across the content width.
-///
-/// Four slots whatever the collage holds, so the row keeps one height and one
-/// rhythm — a newest collage of two photos fills the first two slots and
-/// leaves the rest as space rather than stretching two photos across the whole
-/// page. Each slot is a flex share, so the squares size themselves to the
-/// gutter instead of to a number: ≈79 on a 393 screen.
-/// The page's composition, calibrated on an iPhone 13 Pro (390x844, a 47 top
-/// inset and the tab bar at 770, leaving 723 of content).
-///
-/// EVERY gap here is fixed, and the column is top-anchored. There is no
-/// Spacer, no Expanded and no flexible break anywhere in it — flex is what
-/// pooled the slack into a void, whether it was spread evenly (45pt chasms
-/// between sections) or left to collect at the foot (a 160pt cavern). One row
-/// of four photos leaves slack on this device, and the slack belongs in
-/// [_kTopMargin]: above the emblem it reads as margin, which is what empty
-/// space at the top of a page is for.
-///
-/// There is LESS of it than the mock estimated. Flutter's text boxes run
-/// about 34 taller in total than the nominal sizes — `titleLarge` carries no
-/// height factor, so a 20 heading measures nearer 24 — and the margin is what
-/// pays for that, since absorbing is its whole job. Every other gap below is
-/// the mock's number untouched.
-///
-/// These are the mock's numbers, not the 6/12/24 ladder's. They are named so
-/// the next page does not inherit them by accident.
-///
-/// The margin gave up another 9 when the gap above each heading went to 14,
-/// and 46 is the floor the composition allows — a point less and the emblem
-/// rides up into the status bar.
-/// The page's horizontal content margin. Everything sits inside it EXCEPT the
-/// two horizontal scrollers, which span the full screen and carry it as their
-/// own leading and trailing scroll padding — so a strip starts on the margin
-/// but can be dragged clear of it, and its last item can come to rest there
-/// too. A scroller that stopped at the content box looked like a list with
-/// nothing after it.
 const double _kGutter = kProfileGutter;
-
 const double _kTopMargin = kProfileTopMargin;
 const double _kEmblemSize = kProfileEmblemSize;
 
-
-
 /// Handle to subtitle: a PAIR gap, and the tightest number on the page.
-///
-/// Below [kSpacingPair] deliberately. The two lines are one unit — a name and
-/// what the name is doing — and anything looser let the subtitle drift into
-/// being its own announcement.
 const double _kHandleToSubline = kProfileHandleToSubline;
 const double _kStatGap = kProfileStatGap;
 const double _kBreak = kProfileBreak;
-/// The gap ABOVE a heading, between the line and the words. Smaller than
-/// every gap BELOW a heading (20 at the tightest), so a heading stays bound
-/// to the content it introduces rather than to the rule above it.
-const double _kUnderHairline = kProfileUnderHairline;
-const double _kHeadingToPhotos = kProfileHeadingToPhotos;
-const double _kHeadingToRings = kProfileHeadingToRings;
-
-/// Section headings take the app's Heading token — the same 20/bold Home puts
-/// on "Last 10 days".
-const double _kHeadingSize = kProfileHeadingSize;
-
-
-/// The counts beside them.
-const double _kCountSize = kProfileCountSize;
 
 /// The stats' figures and their labels.
 const double _kStatFigureSize = kProfileStatFigureSize;
 const double _kStatLabelSize = kProfileStatLabelSize;
 
-/// The hairline. Darker than [GreyscaleTokens.ringTrack], which is a RING
-/// tone: a rule between sections should part them without being read as one
-/// more thing on the page.
 const Color _kHairline = kProfileHairline;
 
-/// The in-progress rings: the tile's width and the gap between tiles. About
-/// four fit the content width and the fifth peeks, which is the only thing
-/// telling you the row scrolls.
-const double _kRingTileWidth = 72;
-const double _kRingGap = 14;
+/// The friends line sits this far under the milestone line, and the
+/// figures this far under it. Both gaps are the line's to be tapped on.
+const double kProfileSublineToFriends = 6;
+const double kProfileFriendsToStats = 18;
 
-/// The gap between the Milestones strip's tiles. The tiles themselves are
-/// [ProfileStripTile], shared with the profile of another person.
-const double _kStripGap = kProfileStripGap;
+/// "More", top right: how far its words sit under the safe area.
+const double kProfileMoreTop = 13;
+const String kProfileMore = 'More';
+const Key kProfileMoreKey = ValueKey('profile-more');
+const Key kProfileScrollKey = ValueKey('profile-scroll');
+const Key kProfileSetHandleKey = ValueKey('profile-set-handle');
 
-/// The Profile tab: who you are, then what you are climbing toward.
+/// What More came back with: a sign-out that could not save the session,
+/// a deletion that stopped partway. Shown under the figures, since the
+/// word that opened the sheet is in a corner with no room under it.
+class ProfileMoreSaid extends Notifier<String?> {
+  @override
+  String? build() {
+    ref.watch(currentUidProvider);
+    return null;
+  }
+
+  void set(String? said) => state = said;
+}
+
+final profileMoreSaidProvider =
+    NotifierProvider<ProfileMoreSaid, String?>(ProfileMoreSaid.new);
+
+/// "Your work" used to be a page; it is Profile now. Anything that opened
+/// it goes here instead: the task it was narrowed to (or none), the
+/// Profile tab, and every page above the shell put away.
+void openYourWork(BuildContext context, WidgetRef ref, {String? taskId}) {
+  ref.read(workFilterProvider.notifier).set(taskId);
+  ref.read(selectedTabProvider.notifier).set(kProfileTab);
+  Navigator.of(context).popUntil((route) => route.isFirst);
+}
+
+/// Home · Posts · Profile.
+const int kProfileTab = 2;
+
+/// The Profile tab: who you are, then your work.
 ///
 /// One hero emblem — a grey progress ring with your newest capture at its
-/// centre — then the handle, the three figures, and the rest of the page as
-/// borderless sections at one rhythm. The account block is the last of those
-/// sections rather than something pinned to the bottom of the screen, which is
-/// what left a dead void above it when the content above was short.
+/// centre — then the handle, how far the next milestone is, your friends,
+/// and three figures. Under a hairline, everything you have made: every
+/// photo, milestone and finished task as one grid, month by month, newest
+/// first. The page that used to hold that ("Your work") is this page.
 ///
-/// NOT a photo grid.
+/// More is a word in the top corner. A guest's account block sits under
+/// the figures, above their work, where it cannot be missed.
 class ProfileScreen extends ConsumerWidget {
   const ProfileScreen({super.key});
 
@@ -145,15 +109,15 @@ class ProfileScreen extends ConsumerWidget {
       return const Scaffold(body: SizedBox.expand());
     }
     final lifetime = ref.watch(lifetimeDurationProvider);
-    final streak = ref.watch(habitStreakProvider);
     final milestones = ref.watch(milestonesReachedProvider);
-    // Active only: an archived task is not something you are in the middle of.
-    final tasks = ref.watch(activeTasksProvider);
+    final finished = ref.watch(finishedCountProvider);
+    final guest = ref.watch(isGuestProvider);
     final scale = figmaScale(context);
+    final gutter = _kGutter * scale;
 
-    final handle = ref.watch(currentProfileProvider).value?.username ?? '';
-    // Read here, above the SafeArea that consumes it.
-    final topInset = MediaQuery.paddingOf(context).top;
+    final profile = ref.watch(currentProfileProvider);
+    final handle = profile.value?.username ?? '';
+    final said = ref.watch(profileMoreSaidProvider);
 
     return Scaffold(
       // No AppBar — the redundant "Profile" title is removed (matches Feed).
@@ -162,277 +126,165 @@ class ProfileScreen extends ConsumerWidget {
       body: PositionReadout(
         title: 'PROFILE',
         targets: () => [
+          ReadoutTarget('more     ', probeText(kProfileMore)),
           ReadoutTarget('emblem   ', probeType('ProgressRing')),
           if (handle.isNotEmpty) ReadoutTarget('handle   ', probeText(handle)),
           ReadoutTarget('subtitle ', probeText('milestone')),
+          ReadoutTarget('friends  ', probeType('FriendsLine')),
           ReadoutTarget('figures  ', probeType('_EffortSummary')),
-          ReadoutTarget('hairline1', probeHairline()),
-          ReadoutTarget('Friends  ', probeText('Friends')),
-          ReadoutTarget('hairline2', probeHairline(), index: 1),
-          ReadoutTarget('Mstones  ', probeText('Milestones')),
-          ReadoutTarget('strip    ', probeType('_GalleryThumb')),
-          ReadoutTarget('hairline3', probeHairline(), index: 2),
-          ReadoutTarget('InProg   ', probeText('In progress')),
-          ReadoutTarget('ringRow  ', probeType('_TaskTile')),
-          // The first tile's name, which is the line this page's bottom edge
-          // is specified in.
-          if (tasks.isNotEmpty)
-            ReadoutTarget('ringLabel', probeText(tasks.first.name)),
+          ReadoutTarget('hairline ', probeHairline()),
+          ReadoutTarget('filter   ', probeType('WorkFilterBar')),
+          ReadoutTarget('month    ', probeType('WorkMonthLine')),
+          ReadoutTarget('tiles    ', probeType('WorkTileGrid')),
         ],
         child: SafeArea(
-        // The viewport, measured. Everything about where the fold falls comes
-        // from this number rather than from a guess about the device.
-        child: GuestScrollHint(
-          child: LayoutBuilder(
-          builder: (context, viewport) {
-            // The pin exists to put the ring labels on Home's line. With no
-            // ring row there is no label to pin, and pinning anyway is what
-            // inflated the hero on a guest's page: the same target height,
-            // a third less content, and two flexible gaps to swallow the
-            // difference.
-            // Whether the pin is worth having is decided at layout time,
-            // from the column's measured height — see [_FirstScreen]. All
-            // that is settled here is whether there is a label to aim at.
-            final canPin = tasks.isNotEmpty;
-            // Floor, then up to the ceiling — and no further. A LOOSE
-            // Flexible takes min(its child, its share), so the gap is
-            // clamped to [kProfileHeroGapMin, kProfileHeroGapMax] by the layout rather
-            // than by arithmetic, and the share it declines stays in the
-            // column's remaining space. Start-aligned, that remainder
-            // collects after the last child: the bottom of the first screen.
-            final heroGap = [
-              SizedBox(height: kProfileHeroGapMin * scale),
-              Flexible(
-                child: ProfileCappedSlack((kProfileHeroGapMax - kProfileHeroGapMin) * scale),
-              ),
-            ];
-
-            return SingleChildScrollView(
-            // Clamping, not bouncing. The page genuinely runs past the
-            // viewport now; on iOS a bounce at the top of a page this
-            // deliberately composed reads as slack.
+          child: CustomScrollView(
+            key: kProfileScrollKey,
+            // Clamping, not bouncing: on iOS a bounce at the top of a page
+            // this deliberately composed reads as slack.
             physics: const ClampingScrollPhysics(),
-            // NO blanket horizontal padding. The gutter is applied per child
-            // instead, so the two scrollers can span the whole screen while
-            // the headings and hairlines stay in the content box.
-            child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // THE FIRST SCREEN. Floored to the viewport's own height
-                  // so whatever follows begins past the bottom edge of
-                  // whatever device this is — a fixed spacer would have been
-                  // right on one phone and wrong on every other.
-                  //
-                  // Top-anchored, and every gap inside it a fixed SizedBox.
-                  // There is no Spacer, no Expanded and no flexible break
-                  // here: flex is what pooled the slack into a void, spread
-                  // evenly as chasms between the sections or left to collect
-                  // at the foot as a cavern. The slack lives in the top
-                  // margin above the emblem instead, where empty space at the
-                  // top of a page reads as margin.
-                  ProfileFirstScreen(
-                    pin: profileFirstScreenHeight(context, topInset),
-                    viewport: viewport.maxHeight,
-                    gapFloor: kProfileHeroGapMin * scale,
-                    gapCeiling: kProfileHeroGapMax * scale,
-                    gapUnpinned: kProfileHeroGap * scale,
-                    canPin: canPin,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        SizedBox(height: _kTopMargin * scale),
-                        const _Gutter(child: _HeroEmblem()),
-                        // The two flexible gaps, either side of the
-                        // handle-and-subtitle pair. Siblings in ONE column,
-                        // because flex only equalises siblings — which is
-                        // why the pair is its own widget rather than the
-                        // hero being one block with a gap inside it.
-                        ...heroGap,
-                        const _Gutter(child: _HeroCaption()),
-                        ...heroGap,
-                        _Gutter(
-                          child: _EffortSummary(
-                            lifetime: lifetime,
-                            streak: streak,
-                            milestones: milestones,
+            slivers: [
+              SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // The top margin, with More in its corner. Every gap
+                    // from here down is fixed: nothing on this page
+                    // stretches to fill a screen.
+                    SizedBox(
+                      height: _kTopMargin * scale,
+                      child: OverflowBox(
+                        alignment: Alignment.topRight,
+                        minHeight: 0,
+                        maxHeight: double.infinity,
+                        child: _More(signedIn: !guest),
+                      ),
+                    ),
+                    const _Gutter(child: _HeroEmblem()),
+                    SizedBox(height: kProfileHeroGapMin * scale),
+                    const _Gutter(child: _HeroCaption()),
+                    _Gutter(
+                      child: FriendsLine(
+                        padding: EdgeInsets.only(
+                          top: kProfileSublineToFriends * scale,
+                          bottom: kProfileFriendsToStats * scale,
+                        ),
+                      ),
+                    ),
+                    _Gutter(
+                      child: _EffortSummary(
+                        lifetime: lifetime,
+                        milestones: milestones,
+                        finished: finished,
+                      ),
+                    ),
+                    if (said != null) ...[
+                      SizedBox(height: kSpacingBase * scale),
+                      _Gutter(
+                        child: SondrError(said, textAlign: TextAlign.center),
+                      ),
+                    ],
+                    // A GUEST's account block: directly under the figures,
+                    // above their work. It used to be the foot of the page,
+                    // with a line pinned over the first screen to say it was
+                    // down there.
+                    if (guest) ...[
+                      SizedBox(height: _kBreak * scale),
+                      const _Gutter(child: _Hairline()),
+                      SizedBox(height: kSpacingSection * scale),
+                      const _Gutter(child: AccountBody(more: false)),
+                    ] else if (profile.hasValue && handle.isEmpty) ...[
+                      // Signed in with no handle yet: the one way to the
+                      // handle screen. Gone the moment there is one.
+                      SizedBox(height: kSpacingPair * scale),
+                      Center(
+                        child: SondrAction(
+                          key: kProfileSetHandleKey,
+                          label: 'Set your handle',
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              // Not a sign-in: an account that is already
+                              // here, naming itself. It comes back here.
+                              builder: (_) =>
+                                  const HandleScreen(landing: AuthLanding.back),
+                            ),
                           ),
                         ),
-                        SizedBox(height: _kBreak * scale),
-                        const _Gutter(child: _Hairline()),
-                        SizedBox(height: _kUnderHairline * scale),
-                        const _Gutter(child: _FriendsRow()),
-                        SizedBox(height: _kBreak * scale),
-                        const _Gutter(child: _Hairline()),
-                        SizedBox(height: _kUnderHairline * scale),
-                        // Its heading keeps the gutter; its strip does not.
-                        const _MilestonesRow(),
-                        SizedBox(height: _kBreak * scale),
-                        const _Gutter(child: _Hairline()),
-                        SizedBox(height: _kUnderHairline * scale),
-                        _TasksInProgress(tasks: tasks),
-                        SizedBox(height: kProfileTabClearance * scale),
-                      ],
-                    ),
-                  ),
-                  // BELOW THE FOLD. Signed in, the email, Sign out and the
-                  // QA word — things you go looking for, never the first
-                  // thing the page offers.
-                  const _Gutter(child: _Section(child: AccountBody())),
-                  SizedBox(height: kSpacingBase * scale),
-                ],
+                      ),
+                    ],
+                    SizedBox(height: _kBreak * scale),
+                    const _Gutter(child: _Hairline()),
+                  ],
+                ),
               ),
-            );
-          },
-        ),
-        ),
+              // Your work: the control, then the months.
+              WorkStory(gutter: gutter),
+              // The last row ends clear of the tab bar.
+              SliverToBoxAdapter(
+                child: SizedBox(height: kSpacingSection * scale),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// What a guest reads at the foot of their Profile.
-const String kGuestScrollHint = 'Scroll down to create your account';
-const Key kGuestScrollHintKey = Key('guest-scroll-hint');
+/// "More", in the top corner: settings, the account, sign out — what the
+/// word at the foot of the page used to open, and nothing else.
+class _More extends ConsumerStatefulWidget {
+  const _More({required this.signedIn});
 
-/// How far the hint's baseline stands above the top of the tab names.
-const double kGuestScrollHintRise = 24;
-
-/// Scrolled further than this, the hint has said what it had to.
-const double kGuestScrollHintReach = 8;
-
-const Duration kGuestScrollHintFade = Duration(milliseconds: 200);
-
-/// How much of the page fades out above the hint: from nothing to the
-/// background over this, and the background from the hint's top down.
-const double kGuestScrollHintScrim = 48;
-const Key kGuestScrollHintScrimKey = Key('guest-scroll-hint-scrim');
-
-/// A guest's Profile says where the account is: one line over the foot of
-/// the page, there while the page is at its top and gone once it is scrolled.
-///
-/// Over the page, not in it. The first screen is composed to the point — its
-/// last line clears the foot by [kProfileTabClearance] — and a line added to
-/// the column would move every pin on it. So it is laid over the scroll view
-/// and takes no touches.
-///
-/// On a fade, so it is always there. A full page — a milestone strip and
-/// rings in progress — runs down to where the hint stands, and the hint used
-/// to step aside for it, which hid it from exactly the guests with the most
-/// to lose. Now the page goes under it: the background colour, from clear to
-/// solid over [kGuestScrollHintScrim] above the line and solid behind it.
-/// The fade goes with the hint, so a scrolled page has nothing over it.
-///
-/// Placed against the tab names, which are the next thing down: its
-/// baseline is [kGuestScrollHintRise] above their top at every text size.
-class GuestScrollHint extends ConsumerStatefulWidget {
-  const GuestScrollHint({super.key, required this.child});
-
-  /// The page: a vertical scroll view somewhere inside.
-  final Widget child;
+  final bool signedIn;
 
   @override
-  ConsumerState<GuestScrollHint> createState() => _GuestScrollHintState();
+  ConsumerState<_More> createState() => _MoreState();
 }
 
-class _GuestScrollHintState extends ConsumerState<GuestScrollHint> {
-  /// How far the page is scrolled.
-  double _scrolled = 0;
+class _MoreState extends ConsumerState<_More> {
+  bool _busy = false;
 
-  bool _onScroll(ScrollNotification n) {
-    // The page's own scroll: not a strip's inside it.
-    if (n.depth != 0 || n.metrics.axis != Axis.vertical) return false;
-    final was = _scrolled > kGuestScrollHintReach;
-    _scrolled = n.metrics.pixels;
-    if (was != (_scrolled > kGuestScrollHintReach)) setState(() {});
-    return false;
+  Future<void> _open() async {
+    if (_busy) return;
+    final said = ref.read(profileMoreSaidProvider.notifier);
+    setState(() => _busy = true);
+    said.set(null);
+    final line = await showMoreSheet(context, ref, signedIn: widget.signedIn);
+    // The sheet may have signed this account out, and taken this page
+    // with it: the line is the new page's to show, so it goes through the
+    // notifier taken before the sheet opened.
+    try {
+      said.set(line);
+    } catch (_) {
+      // The scope itself has gone: nobody is left to tell.
+    }
+    if (mounted) setState(() => _busy = false);
   }
 
   @override
   Widget build(BuildContext context) {
-    final guest = ref.watch(isGuestProvider);
     final tokens = GreyscaleTokens.of(context);
     final scale = figmaScale(context);
-    final style = Theme.of(context).textTheme.bodyMedium?.copyWith(
-      fontSize: 13 * scale,
-      color: tokens.textPrimary,
-    );
-
-    double bottom = 0;
-    double lineHeight = 0;
-    if (guest) {
-      final painter = TextPainter(
-        text: TextSpan(text: kGuestScrollHint, style: style),
-        textDirection: TextDirection.ltr,
-        textScaler: MediaQuery.textScalerOf(context),
-        maxLines: 1,
-      )..layout();
-      lineHeight = painter.height;
-      final underBaseline = lineHeight -
-          painter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
-      painter.dispose();
-      // The page ends where the tab bar begins, so the names' top is that
-      // far below this box's foot.
-      bottom = kGuestScrollHintRise - TextTabBar.namesTop(context) - underBaseline;
-    }
-    // From the page's foot to the hint's top, solid; above that, the fade.
-    final solid = math.max(0.0, bottom + lineHeight);
-    final fade = kGuestScrollHintScrim * scale;
-
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onScroll,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          widget.child,
-          if (guest)
-            Positioned.fill(
-              child: IgnorePointer(
-                key: kGuestScrollHintKey,
-                child: AnimatedOpacity(
-                  opacity: _scrolled <= kGuestScrollHintReach ? 1 : 0,
-                  duration: kGuestScrollHintFade,
-                  child: Stack(
-                    children: [
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        height: solid + fade,
-                        child: DecoratedBox(
-                          key: kGuestScrollHintScrimKey,
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                tokens.background.withValues(alpha: 0),
-                                tokens.background,
-                                tokens.background,
-                              ],
-                              stops: [0, fade / (solid + fade), 1],
-                            ),
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: bottom,
-                        child: Text(
-                          kGuestScrollHint,
-                          maxLines: 1,
-                          softWrap: false,
-                          textAlign: TextAlign.center,
-                          style: style,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-        ],
+    return GestureDetector(
+      key: kProfileMoreKey,
+      behavior: HitTestBehavior.opaque,
+      onTap: _open,
+      child: Padding(
+        // The padding is the tap target; the words sit on the gutter.
+        padding: EdgeInsets.fromLTRB(
+          16,
+          kProfileMoreTop * scale,
+          _kGutter * scale,
+          14,
+        ),
+        child: Text(
+          kProfileMore,
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+            fontSize: 13 * scale,
+            color: tokens.textSecondary,
+          ),
+        ),
       ),
     );
   }
@@ -457,42 +309,6 @@ class _Hairline extends StatelessWidget {
   @override
   Widget build(BuildContext context) =>
       const SizedBox(height: 1, child: ColoredBox(color: _kHairline));
-}
-
-/// A section break: one hairline, closer to what came before it than to what
-/// comes after.
-///
-/// Sections are borderless — no cards, no fills, nothing that signals
-/// "tappable" around something that isn't — so the only thing between them is
-/// a single track-toned line.
-///
-/// The gaps are deliberately NOT equal. 12 above the line and 24 below it
-/// means a heading has more space over it than under it, so it hugs the
-/// content it introduces instead of floating between two sections; a break
-/// that was 24 either way read as a divider belonging to neither. It also
-/// gives the page back 48, which is the difference between one screen and a
-/// scroll on most devices. Every break is identical, which is what keeps one
-/// rhythm from the hero to the account block.
-class _Section extends StatelessWidget {
-  const _Section({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = GreyscaleTokens.of(context);
-    final scale = figmaScale(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SizedBox(height: kSpacingBase * scale),
-        // Unscaled: a hairline is a hairline at every screen size.
-        SizedBox(height: 1, child: ColoredBox(color: tokens.ringTrack)),
-        SizedBox(height: kSpacingSection * scale),
-        child,
-      ],
-    );
-  }
 }
 
 /// The hero: a grey progress ring around your newest capture, your handle, and
@@ -671,8 +487,8 @@ class _HeroCaption extends ConsumerWidget {
   }
 }
 
-/// Three figures across the page — lifetime hours, current streak, milestones
-/// reached. Brightness, not colour, carries the emphasis.
+/// Three figures across the page — lifetime hours, milestones reached,
+/// tasks finished. Brightness, not colour, carries the emphasis.
 ///
 /// No box and nothing drawn between them: equal thirds of the page's width is
 /// air enough to read as three figures rather than one, which is the job a
@@ -680,13 +496,13 @@ class _HeroCaption extends ConsumerWidget {
 class _EffortSummary extends StatelessWidget {
   const _EffortSummary({
     required this.lifetime,
-    required this.streak,
     required this.milestones,
+    required this.finished,
   });
 
   final Duration lifetime;
-  final int streak;
   final int milestones;
+  final int finished;
 
   @override
   Widget build(BuildContext context) {
@@ -700,13 +516,13 @@ class _EffortSummary extends StatelessWidget {
         Expanded(
           child: _Stat(value: '$hours', label: hours == 1 ? 'hour' : 'hours'),
         ),
-        Expanded(child: _Stat(value: '$streak', label: 'day streak')),
         Expanded(
           child: _Stat(
             value: '$milestones',
             label: milestones == 1 ? 'milestone' : 'milestones',
           ),
         ),
+        Expanded(child: _Stat(value: '$finished', label: 'finished')),
       ],
     );
   }
@@ -747,375 +563,3 @@ class _Stat extends StatelessWidget {
   }
 }
 
-/// The way into the Friends hub: the word, and what is waiting there.
-///
-/// A borderless row, not a filled card. A rounded fill reads as a button, and
-/// a chevron is a second vocabulary for something a row already says by being
-/// tappable (DESIGN.md).
-class _FriendsRow extends ConsumerWidget {
-  const _FriendsRow();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final tokens = GreyscaleTokens.of(context);
-    final theme = Theme.of(context);
-    final scale = figmaScale(context);
-    final count = ref.watch(friendCountProvider);
-    final pending = ref.watch(incomingRequestsProvider).length;
-
-    final metadata = theme.textTheme.bodyMedium?.copyWith(
-      fontSize: _kCountSize * scale,
-      fontWeight: FontWeight.w700,
-    );
-
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        // Friends and handles live on a permanent account.
-        if (!requireAccount(
-          context,
-          ref,
-          message:
-              'Create an account to pick a handle and add friends. Your '
-              'friends and progress stay safe if you change phones.',
-        )) {
-          return;
-        }
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const FriendsScreen()));
-      },
-      child: Row(
-        children: [
-          Text(
-            'Friends',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              fontSize: _kHeadingSize * scale,
-              fontWeight: FontWeight.w700,
-              color: tokens.textPrimary,
-            ),
-          ),
-          const Spacer(),
-          // A waiting request is the one thing here worth being told, so it
-          // is at full tone — as text, not as a filled pill.
-          if (pending > 0) ...[
-            Text(
-              '$pending new',
-              style: metadata?.copyWith(color: tokens.textPrimary),
-            ),
-            SizedBox(width: kSpacingBase * scale),
-          ],
-          // A count of zero tells the reader nothing and costs a number.
-          if (count > 0)
-            Text('$count', style: metadata?.copyWith(color: tokens.textTertiary)),
-        ],
-      ),
-    );
-  }
-}
-
-/// The way into the Milestones page: the word, the count, and a strip of the
-/// crossed milestones beneath it — one photo per milestone, the most recently
-/// crossed first.
-///
-/// Borderless like Friends. The heading opens the page on its default lens —
-/// the row is always here, so the Photos lens is one tab away once you
-/// arrive. A photo in the strip opens the viewer on that photo, with the
-/// rest of its stretch a swipe away.
-///
-/// The COUNT is [milestonesReachedProvider], the same figure the totals above
-/// show. It used to be the number of saved collages, which is a different
-/// thing: a collage is written when a milestone is crossed with photos in its
-/// band, so a milestone reached with nothing captured, or crossed before the
-/// auto-compose existed, had no collage and went uncounted. The strip is
-/// [milestoneStripProvider], one entry per crossed milestone that has a photo
-/// to show; a milestone with none is counted and not pictured.
-class _MilestonesRow extends ConsumerWidget {
-  const _MilestonesRow();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final tokens = GreyscaleTokens.of(context);
-    final theme = Theme.of(context);
-    final scale = figmaScale(context);
-
-    final n = ref.watch(milestonesReachedProvider);
-    final strip = ref.watch(milestoneStripProvider).value ??
-        const <MilestoneStripEntry>[];
-    // Decode what the strip shows and what each of its stretches would show,
-    // now, while Profile is on screen: the detail then paints from memory.
-    if (strip.isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!context.mounted) return;
-        precachePhotos(context, [
-          for (final e in strip) ?e.detail.collage?.thumbUrl,
-          for (final e in strip) ?e.detail.collage?.coverUrl,
-          for (final e in strip)
-            for (final p in e.detail.photos) p.photoUrl,
-        ]);
-      });
-    }
-
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => Navigator.of(
-        context,
-      ).push(MaterialPageRoute(builder: (_) => const YourWorkScreen())),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _Gutter(
-            child: Row(
-              children: [
-                Text(
-                  'Milestones',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontSize: _kHeadingSize * scale,
-                    fontWeight: FontWeight.w700,
-                    color: tokens.textPrimary,
-                  ),
-                ),
-                const Spacer(),
-                if (n > 0)
-                  Text(
-                    '$n',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontSize: _kCountSize * scale,
-                      fontWeight: FontWeight.w700,
-                      color: tokens.textTertiary,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          if (strip.isNotEmpty) ...[
-            SizedBox(height: _kHeadingToPhotos * scale),
-            // Full-bleed: the viewport is the screen, and the margin is the
-            // scroller's own padding — so the first tile still starts on the
-            // margin, and the last can be dragged to it instead of stopping
-            // short of the edge.
-            //
-            // The strip's own drag from its first tile to its last, so a
-            // sideways drag begun here never changes the tab.
-            OwnsSidewaysDrag(child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              physics: const ClampingScrollPhysics(),
-              padding: EdgeInsets.symmetric(horizontal: _kGutter * scale),
-              child: Row(
-                children: [
-                  for (var i = 0; i < strip.length; i++) ...[
-                    if (i > 0) SizedBox(width: _kStripGap * scale),
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      // The cover itself, large, with the stretch's photos
-                      // a swipe away. The heading still opens the
-                      // Milestones page.
-                      onTap: () {
-                        final e = strip[i];
-                        showPhotoViewer(
-                          context,
-                          photos: bandViewerSet(e.detail),
-                          index: 0,
-                          cover: MilestoneCoverEntry(
-                            taskName: e.task.name,
-                            milestoneHours: e.bandHours,
-                            coverUrl: e.detail.collage?.coverUrl,
-                            photoUrls: [for (final p in e.detail.photos) p.photoUrl],
-                          ),
-                        );
-                      },
-                      child: _MilestoneThumb(entry: strip[i]),
-                    ),
-                  ],
-                ],
-              ),
-            )),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-/// Tasks-in-progress: one grey ring per active task, filling toward its next
-/// 20-hour mark with that mark's figure in the middle.
-///
-/// ONE row, scrolling sideways — a few rings visible and the rest a swipe
-/// away. Listing every task down the page instead is what turned this section
-/// into the bulk of a long scroll; the section's job is "what am I on", which
-/// a row answers and a grid buries.
-class _TasksInProgress extends StatelessWidget {
-  const _TasksInProgress({required this.tasks});
-
-  final List<Task> tasks;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = GreyscaleTokens.of(context);
-    final theme = Theme.of(context);
-    final scale = figmaScale(context);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _Gutter(
-          child: Row(
-            children: [
-              Text(
-                'In progress',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontSize: _kHeadingSize * scale,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const Spacer(),
-              // A bare number, like the counts on the Friends and Milestones
-              // rows above it. The same set the row scrolls through: tasks
-              // not archived.
-              if (tasks.isNotEmpty)
-                Text(
-                  '${tasks.length}',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontSize: _kCountSize * scale,
-                    fontWeight: FontWeight.w700,
-                    color: tokens.textTertiary,
-                  ),
-                ),
-            ],
-          ),
-        ),
-        SizedBox(height: _kHeadingToRings * scale),
-        if (tasks.isEmpty)
-          _Gutter(
-            child: Text(
-              'Start a task on the timer to see it climb here.',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                fontSize: 13 * scale,
-                color: tokens.textSecondary,
-              ),
-            ),
-          )
-        else
-          // EVERY task, scrolling sideways. About four fit and the fifth
-          // peeks, so the row says it has more without having to grow; the
-          // count beside the heading says how many more.
-          //
-          // A scroll view around a Row rather than a ListView: a ListView
-          // needs its cross-axis extent declared, and the declared number was
-          // a fraction under what the name's line actually measures, which
-          // clipped it and reported an overflow. This takes its height from
-          // the tiles, so the row is one tile tall whatever the count —
-          // fixed, and measurable.
-          //
-          // The row's own drag whether or not there are enough rings to
-          // scroll: a sideways drag begun here never changes the tab.
-          OwnsSidewaysDrag(child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            physics: const ClampingScrollPhysics(),
-            padding: EdgeInsets.symmetric(horizontal: _kGutter * scale),
-            child: Row(
-              children: [
-                for (var i = 0; i < tasks.length; i++) ...[
-                  if (i > 0) SizedBox(width: _kRingGap * scale),
-                  _TaskTile(task: tasks[i]),
-                ],
-              ],
-            ),
-          )),
-      ],
-    );
-  }
-}
-
-class _TaskTile extends StatelessWidget {
-  const _TaskTile({required this.task});
-  final Task task;
-
-  /// The Milestones page's own task ring — Ø56 at the shared thin stroke (see
-  /// DoneRing in milestone_edit.dart), so a ring is the same size and the
-  /// same weight on both screens. The TONE is not shared: this one is
-  /// progress, so it stays grey, and white remains a milestone reached.
-  static const double ringSize = kProfileRingTileSize;
-  static const double labelGap = kProfileRingLabelGap;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = GreyscaleTokens.of(context);
-    final theme = Theme.of(context);
-    final scale = figmaScale(context);
-
-    // The figure inside the ring is the bright one; the name under it is
-    // supporting — the same relationship every other figure-and-label pair on
-    // this page has.
-    final figureStyle = theme.textTheme.bodyMedium?.copyWith(
-      fontSize: 12 * scale,
-      fontWeight: FontWeight.w700,
-      color: tokens.textPrimary,
-    );
-    final nameStyle = profileRingLabelStyle(context);
-
-    // Tapped: "Your work", with this task chosen.
-    return GestureDetector(
-      key: ValueKey('profile-task-${task.id}'),
-      behavior: HitTestBehavior.opaque,
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => YourWorkScreen(initialTaskId: task.id),
-        ),
-      ),
-      child: SizedBox(
-      width: _kRingTileWidth * scale,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Center(
-            child: ProgressRing(
-              size: ringSize * scale,
-              // The app's one ring weight, not a fraction of this ring's
-              // diameter — see [kRingStroke].
-              stroke: ringStroke(scale),
-              // Progress through the CURRENT 20h block, so the ring keeps
-              // climbing toward the next milestone rather than pinning full,
-              // drawn as the real fraction.
-              progress: shownProgress(task.milestoneProgress),
-              // The task's own hours, floored — "19h" until 20h is crossed,
-              // "23h" after — while the ring fills through the current band.
-              center: Text(
-                '${task.wholeHours}h',
-                style: figureStyle,
-              ),
-            ),
-          ),
-          SizedBox(height: labelGap * scale),
-          Text(
-            task.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: nameStyle,
-          ),
-        ],
-      ),
-      ),
-    );
-  }
-}
-
-/// One milestone in the strip — its collage alone in the strip's fixed
-/// square: the thumbnail it was shared with, else its collage drawn, with
-/// the near-raw tint a rendered thumbnail takes like any strip photo.
-class _MilestoneThumb extends StatelessWidget {
-  const _MilestoneThumb({required this.entry});
-
-  final MilestoneStripEntry entry;
-
-  @override
-  Widget build(BuildContext context) => ProfileStripTile(
-    child: MilestoneCollageThumb(
-      photoUrls: [for (final p in entry.detail.photos) p.photoUrl],
-      thumbUrl: entry.detail.collage?.thumbUrl,
-      saturation: kProfilePhotoSaturation,
-      tint: kProfilePhotoTint,
-    ),
-  );
-}

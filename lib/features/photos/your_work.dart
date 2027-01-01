@@ -57,7 +57,45 @@ class WorkMilestone {
   String get key => '${task.id}|$hours';
 }
 
-/// One thing on the page: a photo, or a milestone among them.
+/// A task finished, placed in time: the moment's own record, and what the
+/// page can say of it.
+@immutable
+class WorkFinished {
+  const WorkFinished({
+    required this.collage,
+    required this.taskName,
+    required this.at,
+    required this.photos,
+    this.totalSeconds,
+  });
+
+  /// The moment's record (`isFinished`): its photos, and its post once
+  /// shared.
+  final Collage collage;
+
+  /// The name it was finished under, or the task's own today.
+  final String taskName;
+
+  /// When it was finished.
+  final DateTime at;
+
+  /// The moment's photos that are still there, in its order.
+  final List<Photo> photos;
+
+  /// What the ring says. Null when neither the record nor a task that
+  /// still exists can say: then the ring stands empty.
+  final int? totalSeconds;
+
+  String get taskId => collage.taskId;
+  String get key => '${collage.taskId}|finished';
+}
+
+/// "7h", or "43m" for a task finished inside its first hour.
+String finishedRingLabel(int seconds) =>
+    seconds >= 3600 ? '${seconds ~/ 3600}h' : '${seconds ~/ 60}m';
+
+/// One thing on the page: a photo, or a milestone or a finished task among
+/// them.
 sealed class WorkItem {
   const WorkItem();
   DateTime get at;
@@ -75,6 +113,13 @@ class WorkMilestoneItem extends WorkItem {
   final WorkMilestone milestone;
   @override
   DateTime get at => milestone.at;
+}
+
+class WorkFinishedItem extends WorkItem {
+  const WorkFinishedItem(this.finished);
+  final WorkFinished finished;
+  @override
+  DateTime get at => finished.at;
 }
 
 @immutable
@@ -146,12 +191,40 @@ List<WorkMilestone> workMilestones({
   return out;
 }
 
+/// Every finished task's moment, from its record. A record whose time is
+/// unknown is placed nowhere, so it is left out; one with no photos is
+/// still a moment.
+List<WorkFinished> workFinished({
+  required List<Task> tasks,
+  required List<Photo> allPhotos,
+  required List<Collage> collages,
+}) {
+  final byId = {for (final p in allPhotos) p.id: p};
+  final out = <WorkFinished>[];
+  for (final c in collages) {
+    if (!c.isFinished) continue;
+    final task = tasks.where((t) => t.id == c.taskId).firstOrNull;
+    final at = c.createdAt ?? task?.finishedAt;
+    if (at == null) continue;
+    final name = (c.taskName ?? '').isNotEmpty ? c.taskName! : (task?.name ?? '');
+    out.add(WorkFinished(
+      collage: c,
+      taskName: name,
+      at: at,
+      photos: [for (final id in c.photoIds) ?byId[id]],
+      totalSeconds: c.totalSeconds ?? task?.totalSeconds,
+    ));
+  }
+  return out;
+}
+
 /// The months, newest first. With [taskId], only that task's photos and
 /// milestones, and a month with none of them is left out.
 List<WorkMonth> workMonths({
   required List<Photo> photos,
   required List<WorkMilestone> milestones,
   required List<Task> tasks,
+  List<WorkFinished> finished = const [],
   String? taskId,
 }) {
   final items = <WorkItem>[
@@ -159,13 +232,20 @@ List<WorkMonth> workMonths({
       if (taskId == null || p.taskId == taskId) WorkPhotoItem(p),
     for (final m in milestones)
       if (taskId == null || m.task.id == taskId) WorkMilestoneItem(m),
+    for (final f in finished)
+      if (taskId == null || f.taskId == taskId) WorkFinishedItem(f),
   ];
-  // Newest first; a milestone and a photo at the same moment: the
-  // milestone above, since the photo marks the crossing it follows.
+  // Newest first; a moment and a photo at the same instant: the moment
+  // above, since the photo marks what it follows.
+  int rank(WorkItem i) => switch (i) {
+    WorkFinishedItem() => 0,
+    WorkMilestoneItem() => 1,
+    WorkPhotoItem() => 2,
+  };
   items.sort((a, b) {
     final c = b.at.compareTo(a.at);
     if (c != 0) return c;
-    return (a is WorkMilestoneItem ? 0 : 1) - (b is WorkMilestoneItem ? 0 : 1);
+    return rank(a) - rank(b);
   });
 
   final task = taskId == null
@@ -186,16 +266,14 @@ List<WorkMonth> workMonths({
   ];
 }
 
-/// "12 photos · 1 milestone", or with a task chosen "Golf · 12 photos ·
-/// 6h 20m". A zero part is left out.
+/// "14 photos · 1 finished · 1 milestone", or with a task chosen "Golf ·
+/// 12 photos · 6h 20m". A zero part is left out.
 String workMonthSummary(DateTime month, List<WorkItem> items, {Task? task}) {
   final photos = items.whereType<WorkPhotoItem>().length;
   final milestones = items.whereType<WorkMilestoneItem>().length;
+  final finished = items.whereType<WorkFinishedItem>().length;
   if (task == null) {
-    return [
-      if (photos > 0) _count(photos, 'photo'),
-      if (milestones > 0) _count(milestones, 'milestone'),
-    ].join(' · ');
+    return workSummaryLine(photos: photos, finished: finished, milestones: milestones);
   }
   var seconds = 0;
   final prefix = DayKey.monthPrefix(month);
@@ -208,6 +286,19 @@ String workMonthSummary(DateTime month, List<WorkItem> items, {Task? task}) {
     if (seconds > 0) DurationFormat.hm(Duration(seconds: seconds)),
   ].join(' · ');
 }
+
+/// "14 photos · 1 finished · 1 milestone", zero parts left out. The one
+/// wording for a month's line, on my page and on a friend's.
+String workSummaryLine({
+  required int photos,
+  required int finished,
+  required int milestones,
+}) =>
+    [
+      if (photos > 0) _count(photos, 'photo'),
+      if (finished > 0) '$finished finished',
+      if (milestones > 0) _count(milestones, 'milestone'),
+    ].join(' · ');
 
 /// "20 hours on Golf".
 String milestoneTitle(WorkMilestone m) => '${m.hours} hours on ${m.task.name}';
@@ -242,6 +333,16 @@ WorkShare milestoneShare(WorkMilestone m, Map<String, Post>? posts) {
   return c.coverUrl != null ? WorkShare.unlinked : WorkShare.none;
 }
 
+WorkShare finishedShare(WorkFinished f, Map<String, Post>? posts) {
+  final c = f.collage;
+  final id = c.postId;
+  if (id != null) {
+    if (posts == null || posts.containsKey(id)) return WorkShare.linked;
+    return WorkShare.none;
+  }
+  return c.coverUrl != null ? WorkShare.unlinked : WorkShare.none;
+}
+
 /// Everything the page draws, loaded together.
 @immutable
 class WorkData {
@@ -249,10 +350,14 @@ class WorkData {
     required this.photos,
     required this.milestones,
     required this.posts,
+    this.finished = const [],
   });
 
   final List<Photo> photos;
   final List<WorkMilestone> milestones;
+
+  /// Tasks finished, each with its moment's photos.
+  final List<WorkFinished> finished;
 
   /// My posts by id, from the server; null while only the cache has
   /// answered, or when the posts could not be read.
@@ -284,6 +389,7 @@ final workDataProvider = FutureProvider<WorkData>((ref) async {
   final data = WorkData(
     photos: photos,
     milestones: workMilestones(tasks: tasks, allPhotos: photos, collages: collages),
+    finished: workFinished(tasks: tasks, allPhotos: photos, collages: collages),
     posts: posts,
   );
   if (posts != null) _clearGoneLinks(ref, data, posts);
@@ -307,6 +413,17 @@ void _clearGoneLinks(Ref ref, WorkData data, Map<String, Post> posts) {
     final id = m.collage?.postId;
     if (id != null && !posts.containsKey(id)) {
       collagesRepo?.clearPostLink(m.task.id, m.hours).catchError((Object e) {
+        debugPrint('SONDR your work: link not cleared ($e)');
+      });
+    }
+  }
+  // A finished task's post, deleted: its moment can be shared again.
+  for (final f in data.finished) {
+    final id = f.collage.postId;
+    if (id != null && !posts.containsKey(id)) {
+      collagesRepo
+          ?.clearPostLink(f.collage.taskId, f.collage.milestoneHours)
+          .catchError((Object e) {
         debugPrint('SONDR your work: link not cleared ($e)');
       });
     }

@@ -14,6 +14,7 @@ class Task {
     this.secondsByDay = const {},
     this.archived = false,
     this.creditedSessions = const [],
+    this.finishedAt,
   });
 
   final String id;
@@ -34,6 +35,20 @@ class Task {
   /// **Additive and forward-only.** A document written before the field
   /// existed has no `archived` key and reads back false.
   final bool archived;
+
+  /// When the task was finished, or null while it is still being worked on.
+  ///
+  /// Finished is a statement that the thing is done — the book read, the
+  /// course completed — where archived only puts a task out of the way. A
+  /// finished task cannot be started; "Pick up again" clears this and it
+  /// is active as before. Not a second of its history moves either way.
+  ///
+  /// **Additive and forward-only.** Stored as epoch milliseconds under
+  /// `finishedAt`; a document written before the field existed has none
+  /// and reads back null, which is "not finished".
+  final DateTime? finishedAt;
+
+  bool get finished => finishedAt != null;
 
   /// The sessions already credited to this task, oldest first.
   ///
@@ -162,6 +177,7 @@ class Task {
         secondsByDay: secondsByDay,
         archived: archived,
         creditedSessions: sessions,
+        finishedAt: finishedAt,
       );
 
   /// Returns a copy with [extraSeconds] added to [day]'s tally.
@@ -180,6 +196,7 @@ class Task {
       secondsByDay: next,
       archived: archived,
       creditedSessions: creditedSessions,
+      finishedAt: finishedAt,
     );
   }
 
@@ -191,7 +208,43 @@ class Task {
         secondsByDay: secondsByDay,
         archived: value,
         creditedSessions: creditedSessions,
+        finishedAt: finishedAt,
       );
+
+  /// Returns a copy finished at [at], or picked up again when [at] is
+  /// null. Nothing else moves.
+  Task finishedAs(DateTime? at) => Task(
+        id: id,
+        name: name,
+        secondsByDay: secondsByDay,
+        archived: archived,
+        creditedSessions: creditedSessions,
+        finishedAt: at,
+      );
+
+  /// The first day any time was logged, or null when none ever was.
+  DateTime? get firstDay {
+    String? first;
+    secondsByDay.forEach((day, secs) {
+      if (secs > 0 && (first == null || day.compareTo(first!) < 0)) first = day;
+    });
+    return first == null ? null : DayKey.parse(first!);
+  }
+
+  /// How many calendar days the task spans, first day of work to [until],
+  /// both counted: a task begun and ended the same day is 1 day. 0 when no
+  /// time was ever logged.
+  int daysSpanned(DateTime until) {
+    final first = firstDay;
+    if (first == null) return 0;
+    final a = DateTime.utc(first.year, first.month, first.day);
+    final b = DateTime.utc(until.year, until.month, until.day);
+    final n = b.difference(a).inDays + 1;
+    return n < 1 ? 1 : n;
+  }
+
+  /// How many days have any time on them.
+  int get daysWorked => secondsByDay.values.where((s) => s > 0).length;
 
   /// Returns a copy called [value]. Nothing else moves: the id, the hours and
   /// the archive flag are the task, and a name is only what it is called.
@@ -201,6 +254,7 @@ class Task {
         secondsByDay: secondsByDay,
         archived: archived,
         creditedSessions: creditedSessions,
+        finishedAt: finishedAt,
       );
 
   /// Document body for persistence (the id is the doc key, kept separate).
@@ -209,6 +263,8 @@ class Task {
         'secondsByDay': secondsByDay,
         'archived': archived,
         'creditedSessions': creditedSessions,
+        if (finishedAt != null)
+          'finishedAt': finishedAt!.millisecondsSinceEpoch,
       };
 
   /// Rebuild from a stored document. Tolerates numbers coming back as `num`.
@@ -231,6 +287,20 @@ class Task {
         for (final s in (map['creditedSessions'] as List?) ?? const [])
           '$s',
       ],
+      finishedAt: _time(map['finishedAt']),
     );
+  }
+}
+
+/// Epoch milliseconds, a `DateTime`, or a Firestore `Timestamp` (duck-typed
+/// so the model stays Firestore-agnostic). Anything else is "never".
+DateTime? _time(dynamic v) {
+  if (v == null) return null;
+  if (v is DateTime) return v;
+  if (v is num) return DateTime.fromMillisecondsSinceEpoch(v.toInt());
+  try {
+    return (v as dynamic).toDate() as DateTime;
+  } catch (_) {
+    return null;
   }
 }

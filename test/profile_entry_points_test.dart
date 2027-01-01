@@ -212,20 +212,4 @@ void main() {
       them,
     );
   });
-
-  testWidgets('their friends list opens each person it lists', (tester) async {
-    await tester.pumpWidget(
-      _app(
-        friendUids: const [them],
-        home: const FriendsOfScreen(uid: 'someone', handle: 'ada'),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('cass'));
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<OtherProfileScreen>(find.byType(OtherProfileScreen)).uid,
-      them,
-    );
-  });
 }

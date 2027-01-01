@@ -62,10 +62,10 @@ void main() {
         'Inner ring: tap it for your habits.',
         'Lock your phone: the timer keeps going.',
         'Stop to take a photo. Every 20 hours is a milestone.',
-        'Swipe a task left to rename or archive it.',
+        'Swipe a task left to rename, finish or archive it.',
       ]);
       expect([for (final l in kHowPostsWork) l.text], [
-        "Your friends' posts, newest first.",
+        "Your friends' posts from the last week, newest first.",
         'Tap the right side of a milestone to see each photo, the left to go back.',
         'Tap a caption to read all of it.',
         'Hold your own post to delete it.',
@@ -73,15 +73,15 @@ void main() {
       ]);
       expect([for (final l in kHowProfileWorks) l.text], [
         'Tap your photo to change it.',
-        'Your total hours, streak and milestones.',
-        'Milestones: tap one to see its photos.',
-        'In progress: how close each task is to its next 20 hours.',
-        'Scroll down for More: your settings and account.',
+        'Your total hours, milestones and finished tasks.',
+        'Your work: every photo, milestone and finished task, month by month.',
+        'All tasks: tap it to see one task on its own.',
+        'More is at the top right: your settings and account.',
       ]);
       expect([for (final l in [...kHowHomeWorks, ...kHowPostsWork, ...kHowProfileWorks]) l.lead], [
         'Tap Tasks', 'Outer ring:', 'Inner ring:', 'Lock your phone:', 'Stop', 'Swipe a task left',
         "Your friends' posts", 'Tap the right side', 'Tap a caption', 'Hold your own post', 'Notifications',
-        'Tap your photo', 'Your total hours', 'Milestones:', 'In progress:', 'Scroll down for More:',
+        'Tap your photo', 'Your total hours', 'Your work:', 'All tasks:', 'More',
       ]);
     });
   });

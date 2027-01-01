@@ -228,17 +228,34 @@ class MilestoneRingCentre extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            figure,
-            maxLines: 1,
-            textAlign: TextAlign.center,
-            style: figureStyle(context, onPhoto: onPhoto),
-          ),
-          Text(
-            unit,
-            maxLines: 1,
-            style: unitStyle(context, onPhoto: onPhoto),
-          ),
+          // A milestone's hours are drawn at the one size, never fitted.
+          // A finished task's whole time says its own unit ("7h 43m") and
+          // can be wider than the ring has room for ("123h 45m"): only
+          // that is scaled down, and only when it has to be.
+          if (unit.isNotEmpty)
+            Text(
+              figure,
+              maxLines: 1,
+              textAlign: TextAlign.center,
+              style: figureStyle(context, onPhoto: onPhoto),
+            )
+          else
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                figure,
+                maxLines: 1,
+                textAlign: TextAlign.center,
+                style: figureStyle(context, onPhoto: onPhoto),
+              ),
+            ),
+          // No word under a figure that says its own: "7h 43m".
+          if (unit.isNotEmpty)
+            Text(
+              unit,
+              maxLines: 1,
+              style: unitStyle(context, onPhoto: onPhoto),
+            ),
         ],
       ),
     );

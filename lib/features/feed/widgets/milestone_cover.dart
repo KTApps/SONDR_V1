@@ -103,11 +103,16 @@ class MilestoneCover extends StatelessWidget {
     required this.photos,
     required this.milestoneHours,
     this.framings,
+    this.figure,
   });
 
   final List<ImageProvider> photos;
   final int milestoneHours;
   final List<PhotoFraming>? framings;
+
+  /// What the ring says in place of "N hours": a finished task's whole
+  /// time, alone. Null for a milestone.
+  final String? figure;
 
   @override
   Widget build(BuildContext context) {
@@ -133,8 +138,8 @@ class MilestoneCover extends StatelessWidget {
               child: MilestoneRing(
                 onPhoto: true,
                 center: MilestoneRingCentre(
-                  figure: '$milestoneHours',
-                  unit: 'hours',
+                  figure: figure ?? '$milestoneHours',
+                  unit: figure == null ? 'hours' : '',
                   onPhoto: true,
                 ),
               ),
@@ -158,9 +163,13 @@ class MilestoneCoverTile extends StatelessWidget {
     this.coverUrl,
     this.saturation,
     this.tint,
+    this.figure,
   });
 
   final int milestoneHours;
+
+  /// As [MilestoneCover.figure].
+  final String? figure;
 
   /// The collage's photos, oldest first, for the drawn cover.
   final List<String> photoUrls;
@@ -195,6 +204,7 @@ class MilestoneCoverTile extends StatelessWidget {
       ],
       framings: framings,
       milestoneHours: milestoneHours,
+      figure: figure,
     );
   }
 }

@@ -521,6 +521,12 @@ service cloud.firestore {
                         && request.resource.data.keys().hasOnly(['type', 'actorUid', 'actorHandle', 'at'])
                         && invitedNow(request.auth.uid, recipientUid)
                       )
+                      // No 'finished' here, on purpose. A task finished
+                      // (build 123) is announced by the server alone —
+                      // functions/src/milestone.ts writes one notice per
+                      // current friend when the post lands — so no app
+                      // has ever needed to write one, and none may: not
+                      // beside its post, not on its own.
                     );
     }
 

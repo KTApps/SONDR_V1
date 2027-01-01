@@ -46,7 +46,12 @@ class ShareReviewScaffold extends ConsumerStatefulWidget {
     this.lockedCopy,
     this.onShare,
     this.onKeep,
+    this.keepLabel,
   });
+
+  /// What the second action is called when it is not "Keep": "Not now",
+  /// where there is nothing new to keep and it only puts the share off.
+  final String? keepLabel;
 
   /// The card, drawn with the caption as it stands.
   final Widget Function(String? caption) card;
@@ -231,7 +236,8 @@ class ShareReviewScaffoldState extends ConsumerState<ShareReviewScaffold> {
                           ),
                         Center(
                           child: SondrAction(
-                            label: working == ShareReviewWorking.keeping ? 'Keeping…' : 'Keep',
+                            label: widget.keepLabel ??
+                                (working == ShareReviewWorking.keeping ? 'Keeping…' : 'Keep'),
                             supporting: widget.canShare,
                             onPressed: busy ? null : _keep,
                           ),

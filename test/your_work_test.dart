@@ -143,6 +143,7 @@ void main() {
           currentUidProvider.overrideWithValue('me'),
           tasksProvider.overrideWith(() => _StubTasks(tasks)),
           workDataProvider.overrideWith((ref) async => live?.call() ?? d),
+          workFilterProvider.overrideWith(() => _Chosen(taskId)),
           sharingMilestonesProvider.overrideWithValue(sharing),
           sharingPhotosProvider.overrideWith((ref) {
             final n = sharingPhotos;
@@ -168,14 +169,14 @@ void main() {
                     body: Center(
                       child: TextButton(
                         onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(builder: (_) => YourWorkScreen(initialTaskId: taskId)),
+                          MaterialPageRoute<void>(builder: (_) => const _Story()),
                         ),
                         child: const Text('work'),
                       ),
                     ),
                   ),
                 )
-              : YourWorkScreen(initialTaskId: taskId),
+              : const _Story(),
         ),
       ),
     );
@@ -210,6 +211,7 @@ void main() {
       String label(WorkItem i) => switch (i) {
         WorkPhotoItem(:final photo) => photo.id,
         WorkMilestoneItem(:final milestone) => 'milestone ${milestone.hours}',
+        WorkFinishedItem(:final finished) => 'finished ${finished.taskId}',
       };
       expect(months[0].items.map(label), [c1.id, p1.id, g4.id]);
       // g3 is newer than the milestone (above it); g1 older (below). The
@@ -262,9 +264,11 @@ void main() {
   });
 
   group('the page', () {
-    testWidgets('months under the calendar\'s header; month headings and summaries; labels only on shared', (tester) async {
+    testWidgets('months under the calendar\'s control; month headings and summaries; labels only on shared', (tester) async {
       await open(tester);
-      expect(find.byKey(kSondrBackKey), findsOneWidget);
+      // Part of Profile now: no page of its own, so no way back out of one.
+      expect(find.byKey(kSondrBackKey), findsNothing);
+      expect(390 - tester.getRect(find.descendant(of: find.byKey(kCalendarControlKey), matching: find.byType(Text))).right, closeTo(24, 0.5));
       expect(controlText(tester).data, 'All tasks');
       expect(find.text('November 2026'), findsOneWidget);
       expect(find.text('3 photos'), findsOneWidget);
@@ -289,21 +293,29 @@ void main() {
       expectNoCounts(tester);
     });
 
-    testWidgets('the milestone: 180 square at the gutter, ring with "20h", "Shared", its words under it', (tester) async {
+    testWidgets('the milestone: a tile the size of a photo\'s, in the same grid, with its ring and its two lines', (tester) async {
       await open(tester);
       await tester.scrollUntilVisible(milestone(), 300, scrollable: find.byType(Scrollable).first);
       await tester.pumpAndSettle();
-      final square = tester.getRect(find.byType(WorkMilestoneSquare));
-      expect(square.width, closeTo(180, 0.01));
-      expect(square.height, closeTo(180, 0.01));
-      expect(square.left, closeTo(24, 0.5));
+      final square = tester.getRect(milestone());
+      final photo = tester.getRect(tile(g3));
+      expect(square.size.width, closeTo(photo.size.width, 0.01));
+      expect(square.size.height, closeTo(photo.size.height, 0.01));
+      expect(square.width / square.height, closeTo(3 / 4, 0.01));
+      // g3 is the first tile of October; the milestone is the second.
+      expect(square.top, closeTo(photo.top, 0.01), reason: 'in the photos\' own row');
+      expect(square.left - photo.right, closeTo(8, 0.5));
       expect(find.descendant(of: milestone(), matching: find.text('20h')), findsOneWidget);
-      expect(find.descendant(of: milestone(), matching: find.byKey(kSharedLabelKey)), findsOneWidget);
-      expect(find.descendant(of: milestone(), matching: find.byKey(kWorkCoverPostedKey)), findsOneWidget);
-      final title = tester.getRect(find.text('20 hours on Golf'));
-      expect(title.top - square.bottom, closeTo(10, 0.5), reason: 'the words below the square');
-      expect(find.text('1 Oct · 2 photos'), findsOneWidget);
-      expect(tester.getSize(find.byType(WorkMilestoneRing)).width, closeTo(56, 0.01));
+      expect(find.descendant(of: milestone(), matching: find.text('Golf')), findsOneWidget);
+      expect(find.descendant(of: milestone(), matching: find.text('20 hours')), findsOneWidget);
+      // Its photos are still there, so its picture is their collage.
+      expect(find.descendant(of: milestone(), matching: find.byKey(kWorkCoverCollageKey)), findsOneWidget);
+      final ring = tester.getRect(find.descendant(of: milestone(), matching: find.byKey(kWorkRingKey)));
+      expect(ring.width, closeTo(kWorkRingSize, 0.5));
+      expect(ring.center.dx, closeTo(square.center.dx, 0.5));
+      expect(ring.center.dy - square.top, closeTo(square.height * 0.4, 1));
+      final name = tester.getRect(find.descendant(of: milestone(), matching: find.text('Golf')));
+      expect(name.top, greaterThan(ring.bottom), reason: 'the words clear of the ring');
     });
 
     testWidgets("a cover never posted: its photos' collage; one photo; none", (tester) async {
@@ -327,8 +339,12 @@ void main() {
         posts: const {},
       ));
       expect(find.byKey(kWorkCoverNoneKey), findsOneWidget);
-      // No crossing photo and no collage: placed on the day it was crossed.
-      expect(find.text('1 Oct · No photos'), findsOneWidget);
+      // No crossing photo and no collage: placed on the day it was crossed,
+      // and still a tile with its ring and its words.
+      expect(find.text('October 2026'), findsOneWidget);
+      expect(find.text('1 milestone'), findsOneWidget);
+      expect(find.descendant(of: milestone(), matching: find.text('20h')), findsOneWidget);
+      expect(find.descendant(of: milestone(), matching: find.text('20 hours')), findsOneWidget);
     });
 
     testWidgets('empty: "No photos yet."', (tester) async {
@@ -374,18 +390,20 @@ void main() {
       expect(tile(p1), findsNothing);
     });
 
-    testWidgets('leaving resets it to All tasks', (tester) async {
-      await open(tester, viaButton: true);
+    testWidgets('the choice is the page\'s own: held while Profile is, and what a way in sets', (tester) async {
+      await open(tester);
+      final container = ProviderScope.containerOf(tester.element(find.byType(_Story)));
       await tester.tap(find.byKey(kCalendarControlKey));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Golf').last);
       await tester.pumpAndSettle();
       expect(controlText(tester).data, 'Golf');
-      await tester.tap(find.byKey(kSondrBackKey));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('work'));
+      expect(container.read(workFilterProvider), 'golf');
+      // Set from outside — what used to open the page with a task chosen.
+      container.read(workFilterProvider.notifier).set(null);
       await tester.pumpAndSettle();
       expect(controlText(tester).data, 'All tasks');
+      expect(tile(p1), findsOneWidget);
     });
   });
 
@@ -615,7 +633,7 @@ void main() {
       await tester.tap(find.text('Delete'));
       await tester.pumpAndSettle();
       expect(find.byKey(kWorkViewerKey), findsNothing);
-      expect(find.byType(YourWorkScreen), findsOneWidget);
+      expect(find.byType(_Story), findsOneWidget);
     });
 
     testWidgets('holding a tile on the page: the same question; Back changes nothing', (tester) async {
@@ -643,7 +661,7 @@ void main() {
         tester,
         live: () => WorkData(photos: List.of(photos), milestones: const [], posts: const {}),
       );
-      final container = ProviderScope.containerOf(tester.element(find.byType(YourWorkScreen)));
+      final container = ProviderScope.containerOf(tester.element(find.byType(_Story)));
       final gate = Completer<void>();
       deleter.onDelete = (p) {
         photos.remove(p);
@@ -658,7 +676,7 @@ void main() {
       gate.complete();
       await tester.pumpAndSettle();
       expect(find.byType(BlurSheet), findsNothing);
-      expect(find.byType(YourWorkScreen), findsOneWidget);
+      expect(find.byType(_Story), findsOneWidget);
       expect(find.text(kWorkEmpty), findsOneWidget);
     });
 
@@ -683,7 +701,7 @@ void main() {
         tester,
         live: () => WorkData(photos: List.of(photos), milestones: const [], posts: const {}),
       );
-      final container = ProviderScope.containerOf(tester.element(find.byType(YourWorkScreen)));
+      final container = ProviderScope.containerOf(tester.element(find.byType(_Story)));
       var tries = 0;
       deleter.onDelete = (p) async {
         tries++;
@@ -703,7 +721,7 @@ void main() {
       expect(tries, 2, reason: 'the second try reached the delete');
       expect(find.text("Couldn't delete. Try again."), findsNothing);
       expect(find.byType(BlurSheet), findsNothing);
-      expect(find.byType(YourWorkScreen), findsOneWidget);
+      expect(find.byType(_Story), findsOneWidget);
     });
   });
 
@@ -813,4 +831,28 @@ class _Posts implements PostsRepository {
   Future<({List<Post> posts, bool fromServer})> myPosts() async => (posts: posts, fromServer: fromServer);
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// The story as Profile holds it: the control and the months, in the
+/// page's own scroll view. (It was a page of its own before build 123.)
+class _Story extends StatelessWidget {
+  const _Story();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(
+      body: SafeArea(
+        child: CustomScrollView(slivers: [WorkStory(gutter: kWorkGutter)]),
+      ),
+    );
+  }
+}
+
+/// The task chosen on the way in.
+class _Chosen extends WorkFilter {
+  _Chosen(this.taskId);
+  final String? taskId;
+
+  @override
+  String? build() => taskId;
 }

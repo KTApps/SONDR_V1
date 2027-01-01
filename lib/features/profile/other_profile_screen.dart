@@ -8,7 +8,6 @@ import '../../core/utils/figma_scale.dart';
 import '../../shared/cached_photo.dart';
 import '../../shared/ring/progress_ring.dart';
 import '../../shared/ring/ring_metrics.dart';
-import '../../shared/sondr_action.dart';
 import '../../shared/blur_sheet.dart';
 import '../../shared/sondr_error.dart';
 import '../../shared/sondr_notice.dart';
@@ -17,14 +16,14 @@ import '../auth/guest_prompts.dart';
 import '../feed/models/post.dart';
 import '../feed/posts_repository.dart';
 import '../feed/single_post_screen.dart';
-import '../feed/widgets/milestone_cover.dart';
 import '../friends/friends_repository.dart';
 import '../friends/models/friendship.dart';
+import '../photos/your_work_screen.dart';
 import '../shell/main_shell.dart';
-import '../timer/home_metrics.dart';
 import '../reports/report.dart';
 import '../reports/report_flow.dart';
 import 'friend_status.dart';
+import 'friend_work.dart';
 import 'profile_action_bar.dart';
 import 'profile_actions.dart';
 import 'profile_metrics.dart';
@@ -35,13 +34,16 @@ import 'public_profile.dart';
 /// What it can show is what the rules allow. A stranger — and anyone who has
 /// blocked me, which must look exactly the same — sees their initial, their
 /// handle, their hours, and an invitation to add each other. A friend sees
-/// their newest shared milestone photo in the ring, their hours and how many
-/// milestones they have shared, and three sections: their friends, their
-/// milestones, their posts.
+/// their newest shared milestone photo in the ring, how long we have been
+/// friends, their hours, how many milestones and finished tasks they have
+/// shared, and then their shared work — the same grid my own Profile
+/// draws, month by month.
 ///
-/// Milestones here means milestones they have SHARED. Their real count is
-/// their own business; a profile can only honestly show what they chose to
-/// put in front of people, and that is a post.
+/// Milestones, finished and the grid all mean what they have SHARED. Their
+/// real counts are their own business; a profile can only honestly show
+/// what they chose to put in front of people, and that is a post. So the
+/// whole page under the figures is built from the posts I can already
+/// read: no friends list, no filter, and no More — this is not my page.
 class OtherProfileScreen extends ConsumerStatefulWidget {
   const OtherProfileScreen({
     super.key,
@@ -163,12 +165,14 @@ class _OtherProfileScreenState extends ConsumerState<OtherProfileScreen> {
 
     final publicAsync = ref.watch(publicProfileProvider(widget.uid));
     final postsAsync = ref.watch(profilePostsProvider(widget.uid));
-    final friendsAsync = ref.watch(friendUidsProvider(widget.uid));
+    // Asked only of a friend: it is my half of the mirror, and there is
+    // none for anyone else.
+    final sinceAsync = sees ? ref.watch(friendSinceProvider(widget.uid)) : null;
 
     // One gate for the page: nothing is painted until everything it would
     // paint is known, so no section arrives a frame after the rest.
     final ready = publicAsync.hasValue &&
-        (!sees || (postsAsync.hasValue && friendsAsync.hasValue));
+        (!sees || (postsAsync.hasValue && (sinceAsync?.hasValue ?? true)));
     if (!ready) return Scaffold(backgroundColor: tokens.background);
 
     // Published first, then what the entry point handed us, then our
@@ -189,41 +193,28 @@ class _OtherProfileScreenState extends ConsumerState<OtherProfileScreen> {
     final posts = sees ? (postsAsync.value ?? const <Post>[]) : const <Post>[];
     final milestones = [
       for (final p in posts)
-        if (p is MilestonePost) p,
+        if (p is MilestonePost && p is! FinishedPost) p,
     ];
-    final friendCount = sees ? (friendsAsync.value ?? const <String>[]).length : 0;
+    final figures = friendFigures(posts);
+    final months = friendMonths(posts);
+    final since = sees ? friendsSinceLabel(sinceAsync?.value) : null;
 
-    final strips = <String>[
-      for (final p in milestones)
-        if (p.photos.isNotEmpty) p.photos.first.url,
-      for (final p in posts)
-        if (p.photos.isNotEmpty) p.photos.first.url,
-    ];
-    if (strips.isNotEmpty) {
+    // The first screenful of the grid, decoded while the page is up.
+    final first = <String>[
+      for (final m in months)
+        for (final t in m.tiles)
+          if (t is FriendPhotoTile)
+            t.photo.url
+          else if (t.post.photos.isNotEmpty)
+            t.post.photos.first.url,
+    ].take(12).toList();
+    if (first.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted) precachePhotos(context, strips);
+        if (context.mounted) precachePhotos(context, first);
       });
     }
 
-    // Read above the SafeArea that consumes it, like the personal Profile.
-    final topInset = MediaQuery.paddingOf(context).top;
-
-    // What the Posts grid holds, and how it is laid out: four across,
-    // filling the content box exactly.
-    final pictured = [
-      for (final p in posts)
-        if (p.photos.isNotEmpty) p,
-    ];
-    final contentWidth =
-        MediaQuery.sizeOf(context).width - 2 * kProfileGutter * scale;
-    final tile = profileGridTile(context, contentWidth);
-    final rows = <List<Post>>[
-      for (var i = 0; i < pictured.length; i += kProfileGridColumns)
-        pictured.sublist(
-          i,
-          (i + kProfileGridColumns).clamp(0, pictured.length),
-        ),
-    ];
+    final gutter = kProfileGutter * scale;
 
     return Scaffold(
       // The bar sits where the tab bar sits, and takes the same space out
@@ -258,182 +249,113 @@ class _OtherProfileScreenState extends ConsumerState<OtherProfileScreen> {
         ],
       ),
       body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, viewport) {
-            // The pin exists to land what the first screen ends on where
-            // the personal Profile's last element lands. A stranger's page
-            // has nothing to reach that far, and pinning anyway is what
-            // inflates a hero into a void — so it is top-anchored and
-            // compact instead, exactly as a guest's own Profile is.
-            final canPin = sees;
-            final heroGap = [
-              SizedBox(height: kProfileHeroGapMin * scale),
-              Flexible(
-                child: ProfileCappedSlack(
-                  (kProfileHeroGapMax - kProfileHeroGapMin) * scale,
-                ),
-              ),
-            ];
-            // The first screen ends one ROW GAP after the grid's first
-            // row, not one clearance, so the second row follows at the
-            // grid's own rhythm. Both the box and its trailing space come
-            // down by the same amount, which leaves the hero gaps — and so
-            // every element above — exactly where they were.
-            final clearance = profileLastStripClearance(context);
-            final trailing = rows.isEmpty
-                ? clearance
-                : kProfileStripGap * scale;
-            final pin = profileFirstScreenHeight(context, topInset) -
-                (clearance - trailing);
-
-            return SingleChildScrollView(
-              physics: const ClampingScrollPhysics(),
+        child: CustomScrollView(
+          key: kOtherProfileScrollKey,
+          physics: const ClampingScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  ProfileFirstScreen(
-                    pin: pin,
-                    // No viewport floor: the grid carries on straight out
-                    // of the box, and the bar is what holds the bottom of
-                    // the page now.
-                    viewport: 0,
-                    gapFloor: kProfileHeroGapMin * scale,
-                    gapCeiling: kProfileHeroGapMax * scale,
-                    gapUnpinned: kProfileHeroGap * scale,
-                    canPin: canPin,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        SizedBox(height: kProfileTopMargin * scale),
-                        ProfileGutter(
-                          child: _Emblem(
-                            them: them,
-                            // Their chosen photo, for everyone; without
-                            // one, a friend sees their newest milestone
-                            // photo and a stranger the initial.
-                            photoUrl: them.photoUrl ??
-                                (sees ? _ringPhoto(milestones) : null),
-                            fill: sees,
-                          ),
-                        ),
-                        // The two flexible gaps, either side of the
-                        // handle-and-status pair — siblings in ONE column,
-                        // because flex only equalises siblings.
-                        ...heroGap,
-                        ProfileGutter(
-                          child: _HeroCaption(
-                            them: them,
-                            status: status,
-                            busy: _busy,
-                            onAct: () => _act(status, them, friendships, myUid),
-                          ),
-                        ),
-                        ...heroGap,
-                        // Hours are the published copy's alone: a handle
-                        // from a byline says nothing about how long they
-                        // have worked, and 0 would be a claim.
-                        if (published != null || sees) ...[
-                          ProfileGutter(
-                            child: _Stats(
-                              hours: published?.wholeHours,
-                              milestones: sees ? milestones.length : null,
-                            ),
-                          ),
-                        ],
-                        if (!sees) ...[
-                          SizedBox(height: kSpacingBase * scale),
-                          ProfileGutter(
-                            child: Text(
-                              'Add each other as friends to see posts and '
-                              'milestones.',
-                              textAlign: TextAlign.center,
-                              style: Theme.of(context).textTheme.bodyMedium
-                                  ?.copyWith(
-                                    fontSize: 13 * scale,
-                                    color: tokens.textSecondary,
-                                  ),
-                            ),
-                          ),
-                        ],
-                        if (_notice != null) ...[
-                          SizedBox(height: kSpacingBase * scale),
-                          ProfileGutter(
-                            // A thank-you is not an error, and the page
-                            // has one tone for each: the quiet grey for
-                            // "we have it", the error style for "we
-                            // haven't".
-                            child: _noticeIsQuiet
-                                ? SondrNotice(
-                                    _notice!,
-                                    textAlign: TextAlign.center,
-                                  )
-                                : SondrError(
-                                    _notice!,
-                                    textAlign: TextAlign.center,
-                                  ),
-                          ),
-                        ],
-                        if (sees) ...[
-                          _Break(
-                            child: ProfileGutter(
-                              child: ProfileHeading(
-                                label: 'Friends',
-                                count: friendCount > 0 ? '$friendCount' : null,
-                                onTap: () => Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) => FriendsOfScreen(
-                                      uid: widget.uid,
-                                      handle: them.handle,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          _Break(
-                            child: _PostSection(
-                              label: 'Milestones',
-                              uid: widget.uid,
-                              handle: them.handle,
-                              posts: milestones,
-                              milestonesOnly: true,
-                            ),
-                          ),
-                          // Posts: the heading, and the grid's FIRST row.
-                          // The rest of the grid is below, outside the
-                          // box, so the page can be as long as it likes
-                          // without moving anything above it.
-                          _Break(
-                            child: _PostsHead(
-                              uid: widget.uid,
-                              handle: them.handle,
-                              count: posts.length,
-                              firstRow: rows.isEmpty ? const [] : rows.first,
-                              tile: tile,
-                            ),
-                          ),
-                        ],
-                        SizedBox(height: trailing),
-                      ],
+                  // My own Profile's hero, gap for gap: top-anchored, and
+                  // every gap fixed.
+                  SizedBox(height: kProfileTopMargin * scale),
+                  ProfileGutter(
+                    child: _Emblem(
+                      them: them,
+                      // Their chosen photo, for everyone; without one, a
+                      // friend sees their newest milestone photo and a
+                      // stranger the initial.
+                      photoUrl: them.photoUrl ??
+                          (sees ? _ringPhoto(milestones) : null),
+                      fill: sees,
                     ),
                   ),
-                  // THE REST OF THE GRID, straight out of the box at the
-                  // same rhythm.
-                  if (sees)
-                    for (var r = 1; r < rows.length; r++) ...[
-                      ProfileGutter(
-                        child: _GridRow(photos: rows[r], tile: tile),
+                  SizedBox(height: kProfileHeroGapMin * scale),
+                  ProfileGutter(
+                    child: _HeroCaption(
+                      them: them,
+                      status: status,
+                      since: since,
+                      busy: _busy,
+                      onAct: () => _act(status, them, friendships, myUid),
+                    ),
+                  ),
+                  SizedBox(height: kProfileHeroGapMin * scale),
+                  // Hours are the published copy's alone: a handle from a
+                  // byline says nothing about how long they have worked,
+                  // and 0 would be a claim.
+                  if (published != null || sees) ...[
+                    ProfileGutter(
+                      child: _Stats(
+                        hours: published?.wholeHours,
+                        milestones: sees ? figures.milestones : null,
+                        finished: sees ? figures.finished : null,
+                        capped: posts.length >= kProfilePostsLimit,
                       ),
-                      if (r < rows.length - 1)
-                        SizedBox(height: kProfileStripGap * scale),
-                    ],
-                  // The last row ends above the bar where Profile's own
-                  // content ends above the tab bar.
-                  SizedBox(height: kSpacingBase * scale),
+                    ),
+                  ],
+                  if (!sees) ...[
+                    SizedBox(height: kSpacingBase * scale),
+                    ProfileGutter(
+                      child: Text(
+                        'Add each other as friends to see posts and '
+                        'milestones.',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodyMedium
+                            ?.copyWith(
+                              fontSize: 13 * scale,
+                              color: tokens.textSecondary,
+                            ),
+                      ),
+                    ),
+                  ],
+                  if (_notice != null) ...[
+                    SizedBox(height: kSpacingBase * scale),
+                    ProfileGutter(
+                      // A thank-you is not an error, and the page has one
+                      // tone for each: the quiet grey for "we have it",
+                      // the error style for "we haven't".
+                      child: _noticeIsQuiet
+                          ? SondrNotice(_notice!, textAlign: TextAlign.center)
+                          : SondrError(_notice!, textAlign: TextAlign.center),
+                    ),
+                  ],
+                  if (sees) ...[
+                    SizedBox(height: kProfileBreak * scale),
+                    // Inside the gutter, like the rule on my own Profile.
+                    const ProfileGutter(child: ProfileHairline()),
+                    SizedBox(height: kProfileUnderHairline * scale),
+                    if (months.isEmpty)
+                      ProfileGutter(
+                        child: Text(
+                          kNothingShared,
+                          key: kOtherProfileEmptyKey,
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(
+                                fontSize: 13 * scale,
+                                color: tokens.textSecondary,
+                              ),
+                        ),
+                      ),
+                  ],
                 ],
               ),
-            );
-          },
+            ),
+            if (sees && months.isNotEmpty)
+              SliverList.builder(
+                key: kOtherProfileGridKey,
+                itemCount: months.length,
+                itemBuilder: (context, i) => _FriendMonthBlock(
+                  month: months[i],
+                  gutter: gutter,
+                  last: i == months.length - 1,
+                ),
+              ),
+            // The last row ends above the bar where Profile's own content
+            // ends above the tab bar.
+            SliverToBoxAdapter(child: SizedBox(height: kSpacingBase * scale)),
+          ],
         ),
       ),
     );
@@ -689,10 +611,15 @@ class _HeroCaption extends StatelessWidget {
     required this.status,
     required this.busy,
     required this.onAct,
+    this.since,
   });
 
   final PublicProfile them;
   final FriendStatus status;
+
+  /// "Friends since November", for a friend whose date is known: it
+  /// stands where "Friends" would.
+  final String? since;
   final bool busy;
   final VoidCallback onAct;
 
@@ -702,14 +629,23 @@ class _HeroCaption extends StatelessWidget {
     final theme = Theme.of(context);
     final scale = figmaScale(context);
     final actionable = friendStatusIsActionable(status) && !busy;
-    final label = friendStatusLabel(status);
-    final style = theme.textTheme.bodyMedium?.copyWith(
-      fontSize: 13 * scale,
-      // The WEIGHT is the same either way, so a statement does not change
-      // size and shift what sits under it. Tone carries it.
-      fontWeight: FontWeight.w700,
-      color: actionable ? tokens.textPrimary : tokens.textTertiary,
-    );
+    final since = status == FriendStatus.accepted ? this.since : null;
+    final label = since ?? friendStatusLabel(status);
+    final style = since != null
+        // Not a state to act on but something true of the two of us: the
+        // line my own Profile's milestone sentence is written in.
+        ? theme.textTheme.bodyMedium?.copyWith(
+            fontSize: 13 * scale,
+            fontWeight: FontWeight.w400,
+            color: tokens.textSecondary,
+          )
+        : theme.textTheme.bodyMedium?.copyWith(
+            fontSize: 13 * scale,
+            // The WEIGHT is the same either way, so a statement does not
+            // change size and shift what sits under it. Tone carries it.
+            fontWeight: FontWeight.w700,
+            color: actionable ? tokens.textPrimary : tokens.textTertiary,
+          );
 
     // A page with nothing to report keeps the line's HEIGHT: the stats,
     // the sections and the grid below them do not move as the state
@@ -808,469 +744,113 @@ class _Emblem extends StatelessWidget {
 }
 
 /// Their figures: hours always, and — for a friend — how many milestones
-/// they have shared. Equal shares of the width, as on my own page.
+/// and finished tasks they have shared. Equal shares of the width, as on
+/// my own page.
 class _Stats extends StatelessWidget {
-  const _Stats({required this.hours, required this.milestones});
+  const _Stats({
+    required this.hours,
+    required this.milestones,
+    required this.finished,
+    this.capped = false,
+  });
 
   /// Null when they have published nothing — unknown, which is not zero.
   final int? hours;
 
   /// Null for a stranger, who sees hours alone.
   final int? milestones;
+  final int? finished;
 
-  @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      if (hours != null)
-        Expanded(
-          child: ProfileStat(
-            value: '$hours',
-            label: hours == 1 ? 'hour' : 'hours',
-          ),
-        ),
-      if (milestones != null)
-        Expanded(
-          child: ProfileStat(
-            value: '$milestones',
-            label: milestones == 1 ? 'milestone' : 'milestones',
-          ),
-        ),
-    ],
-  );
-}
-
-/// A section break: the hairline, with more air above it than below, so the
-/// heading hugs what it introduces.
-class _Break extends StatelessWidget {
-  const _Break({required this.child});
-
-  final Widget child;
+  /// Whether the posts behind the two counts hit the read's limit: then a
+  /// count is "at least", and says so.
+  final bool capped;
 
   @override
   Widget build(BuildContext context) {
-    final scale = figmaScale(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SizedBox(height: kProfileBreak * scale),
-        // Inside the gutter, like every rule on the personal Profile: a
-        // line that runs to the screen's edge reads as a divider between
-        // two pages rather than a break between two sections.
-        const ProfileGutter(child: ProfileHairline()),
-        SizedBox(height: kProfileUnderHairline * scale),
-        child,
-      ],
-    );
-  }
-}
-
-/// A heading, its count, and a strip of what it counts.
-///
-/// The count is every post of that kind the reader is allowed to see; the
-/// strip is the ones with a photo, the same rule my own Milestones strip
-/// takes — a post with nothing to show is counted and not pictured. The
-/// heading opens the lot as a grid.
-/// The Posts heading, and the first row of its grid.
-///
-/// The heading opens the lot as a page; a tile opens one post. The count
-/// is every post the reader may see — a post with no photo is counted and
-/// not pictured, the same rule the strip above it takes.
-class _PostsHead extends StatelessWidget {
-  const _PostsHead({
-    required this.uid,
-    required this.handle,
-    required this.count,
-    required this.firstRow,
-    required this.tile,
-  });
-
-  final String uid;
-  final String handle;
-  final int count;
-  final List<Post> firstRow;
-  final double tile;
-
-  @override
-  Widget build(BuildContext context) {
-    final scale = figmaScale(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ProfileGutter(
-          child: ProfileHeading(
-            label: 'Posts',
-            // The last section's heading stands in the box "In progress"
-            // stands in — see ProfileHeading.tight.
-            tight: true,
-            count: count == 0 ? null : profileCountLabel(count),
-            onTap: count == 0
-                ? null
-                : () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => PostsGridScreen(
-                          uid: uid,
-                          handle: handle,
-                          title: 'Posts',
-                          milestonesOnly: false,
-                        ),
-                      ),
-                    ),
-          ),
-        ),
-        if (firstRow.isNotEmpty) ...[
-          SizedBox(height: kProfileHeadingToRings * scale),
-          ProfileGutter(child: _GridRow(photos: firstRow, tile: tile)),
-        ],
-      ],
-    );
-  }
-}
-
-/// One row of the Posts grid: up to four tiles, the gap between them, and
-/// nothing stretched to fill a short last row.
-class _GridRow extends StatelessWidget {
-  const _GridRow({required this.photos, required this.tile});
-
-  final List<Post> photos;
-  final double tile;
-
-  @override
-  Widget build(BuildContext context) {
-    final scale = figmaScale(context);
+    String n(int v) => capped && v > 0 ? '$v+' : '$v';
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        for (var i = 0; i < photos.length; i++) ...[
-          if (i > 0) SizedBox(width: kProfileStripGap * scale),
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => showSinglePost(context, photos[i]),
-            child: postStripTile(photos[i], side: tile),
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-/// A post's tile in a strip or grid: a milestone's collage alone — the
-/// thumbnail it was shared with, else drawn from its photos — and a
-/// session's photo.
-Widget postStripTile(Post post, {double? side}) {
-  if (post is MilestonePost) {
-    return ProfileStripTile(
-      side: side,
-      child: MilestoneCollageThumb(
-        photoUrls: [for (final p in post.photos) p.url],
-        framings: [for (final p in post.photos) p.framing],
-        thumbUrl: post.thumbUrl,
-        saturation: kProfilePhotoSaturation,
-        tint: kProfilePhotoTint,
-      ),
-    );
-  }
-  return ProfileStripTile(url: post.photos.first.url, side: side);
-}
-
-class _PostSection extends ConsumerWidget {
-  const _PostSection({
-    required this.label,
-    required this.uid,
-    required this.handle,
-    required this.posts,
-    required this.milestonesOnly,
-  });
-
-  final String label;
-  final String uid;
-  final String handle;
-  final List<Post> posts;
-  final bool milestonesOnly;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final scale = figmaScale(context);
-    final pictured = [
-      for (final p in posts)
-        if (p.photos.isNotEmpty) p,
-    ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ProfileGutter(
-          child: ProfileHeading(
-            label: label,
-            count: posts.isEmpty ? null : profileCountLabel(posts.length),
-            onTap: posts.isEmpty
-                ? null
-                : () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => PostsGridScreen(
-                          uid: uid,
-                          handle: handle,
-                          title: label,
-                          milestonesOnly: milestonesOnly,
-                        ),
-                      ),
-                    ),
-          ),
-        ),
-        if (pictured.isNotEmpty) ...[
-          SizedBox(height: kProfileHeadingToPhotos * scale),
-          // Full-bleed: the viewport is the screen and the margin is the
-          // scroller's own padding, so the first tile starts on the margin
-          // and the last can be dragged to it.
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            physics: const ClampingScrollPhysics(),
-            padding: EdgeInsets.symmetric(horizontal: kProfileGutter * scale),
-            child: Row(
-              children: [
-                for (var i = 0; i < pictured.length; i++) ...[
-                  if (i > 0) SizedBox(width: kProfileStripGap * scale),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => showSinglePost(context, pictured[i]),
-                    child: postStripTile(pictured[i]),
-                  ),
-                ],
-              ],
+        if (hours != null)
+          Expanded(
+            child: ProfileStat(
+              value: '$hours',
+              label: hours == 1 ? 'hour' : 'hours',
             ),
           ),
-        ],
+        if (milestones != null)
+          Expanded(
+            child: ProfileStat(
+              value: n(milestones!),
+              label: milestones == 1 ? 'milestone' : 'milestones',
+            ),
+          ),
+        if (finished != null)
+          Expanded(child: ProfileStat(value: n(finished!), label: 'finished')),
       ],
     );
   }
 }
 
-/// Their posts as a grid, laid out like the Photos lens: three across,
-/// squares, newest first. A post with no photo is not here — the grid is
-/// photos — and the heading's count said how many there are either way.
-class PostsGridScreen extends ConsumerWidget {
-  const PostsGridScreen({
-    super.key,
-    required this.uid,
-    required this.handle,
-    required this.title,
-    required this.milestonesOnly,
+const Key kOtherProfileScrollKey = ValueKey('other-profile-scroll');
+const Key kOtherProfileGridKey = ValueKey('other-profile-grid');
+const Key kOtherProfileEmptyKey = ValueKey('other-profile-empty');
+
+/// A friend who has shared nothing yet.
+const String kNothingShared = 'Nothing shared yet.';
+
+/// One month of their shared work: the line, then the tiles — the same
+/// grid, the same tiles, as my own Profile. A tile opens its post.
+class _FriendMonthBlock extends StatelessWidget {
+  const _FriendMonthBlock({
+    required this.month,
+    required this.gutter,
+    required this.last,
   });
 
-  final String uid;
-  final String handle;
-  final String title;
-  final bool milestonesOnly;
+  final FriendMonth month;
+  final double gutter;
+  final bool last;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final tokens = GreyscaleTokens.of(context);
-    final theme = Theme.of(context);
-    final scale = figmaScale(context);
-    final async = ref.watch(profilePostsProvider(uid));
-    if (!async.hasValue) return Scaffold(backgroundColor: tokens.background);
-    final posts = [
-      for (final p in async.value ?? const <Post>[])
-        if ((!milestonesOnly || p is MilestonePost) && p.photos.isNotEmpty) p,
-    ];
-    final gap = kSpacingPair * scale;
-
-    return Scaffold(
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: EdgeInsets.symmetric(horizontal: kProfileGutter * scale),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(height: kSpacingSection * scale),
-              // You arrived by tapping the heading this grid is OF, so
-              // naming it again says nothing. The height stays, so the
-              // first row of photos does not move.
-              SizedBox(
-                height: lineHeightOf(
-                  context,
-                  theme.textTheme.titleLarge,
-                  kProfileHeadingSize,
-                ),
-              ),
-              SizedBox(height: kSpacingSection * scale),
-              if (posts.isEmpty)
-                Text(
-                  'Nothing with a photo yet.',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontSize: 13 * scale,
-                    color: tokens.textSecondary,
-                  ),
-                )
-              else
-                GridView.count(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  padding: EdgeInsets.zero,
-                  crossAxisCount: 3,
-                  mainAxisSpacing: gap,
-                  crossAxisSpacing: gap,
-                  children: [
-                    for (final p in posts)
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => showSinglePost(context, p),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(10 * scale),
-                          child: SondrPhoto(
-                            url: p.photos.first.url,
-                            saturation: kProfilePhotoSaturation,
-                            tint: kProfilePhotoTint,
-                            placeholder: (_) =>
-                                ColoredBox(color: tokens.ringTrack),
-                            error: (_) => ColoredBox(color: tokens.ringTrack),
-                          ),
-                        ),
+    return Padding(
+      padding: EdgeInsets.only(bottom: last ? 0 : kWorkMonthGap),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          WorkMonthLine(month: month.month, summary: month.summary, gutter: gutter),
+          const SizedBox(height: kWorkHeadingGap),
+          WorkTileGrid(
+            gutter: gutter,
+            tiles: [
+              for (var i = 0; i < month.tiles.length; i++)
+                GestureDetector(
+                  key: ValueKey('friend-tile-${month.tiles[i].post.id}-$i'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => showSinglePost(context, month.tiles[i].post),
+                  child: switch (month.tiles[i]) {
+                    FriendPhotoTile(:final photo) => ClipRRect(
+                      borderRadius: BorderRadius.circular(kWorkRadius),
+                      child: SondrPhoto(
+                        url: photo.url,
+                        placeholder: (_) => ColoredBox(color: tokens.ringTrack),
+                        error: (_) => ColoredBox(color: tokens.ringTrack),
                       ),
-                  ],
+                    ),
+                    final FriendMomentTile t => WorkMomentTile(
+                      photoUrls: [for (final p in t.moment.photos) p.url],
+                      framings: [for (final p in t.moment.photos) p.framing],
+                      thumbUrl: t.moment.thumbUrl ?? t.moment.coverUrl,
+                      ring: t.ring,
+                      name: t.moment.taskName,
+                      line: t.finished ? kWorkFinishedLine : workHoursLine(t.hours),
+                    ),
+                  },
                 ),
-              SizedBox(height: kSpacingSection * scale),
-              Center(
-                child: SondrAction(
-                  label: 'Back',
-                  supporting: true,
-                  onPressed: () => Navigator.of(context).maybePop(),
-                ),
-              ),
-              SizedBox(height: kSpacingSection * scale),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Their friends: one row each, every row a way into that person's profile.
-/// My own row goes to my Profile tab rather than opening a second copy of
-/// it.
-///
-/// Readable because we are friends — the mirror's rule says so. A refusal
-/// comes back as an empty list, which is the same thing a profile with no
-/// friends shows, and that is the point: not being allowed is not an error.
-class FriendsOfScreen extends ConsumerWidget {
-  const FriendsOfScreen({super.key, required this.uid, required this.handle});
-
-  final String uid;
-  final String handle;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final tokens = GreyscaleTokens.of(context);
-    final theme = Theme.of(context);
-    final scale = figmaScale(context);
-    final async = ref.watch(friendUidsProvider(uid));
-    if (!async.hasValue) return Scaffold(backgroundColor: tokens.background);
-    final uids = async.value ?? const <String>[];
-
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(height: kSpacingSection * scale),
-            // Where the title used to be. You arrived by tapping "Friends"
-            // on their profile, so the page naming itself again told you
-            // nothing — but the rows were composed against this much air
-            // above them, so the air stays.
-            SizedBox(
-              height: lineHeightOf(
-                context,
-                theme.textTheme.titleLarge,
-                kProfileHeadingSize,
-              ),
-            ),
-            SizedBox(height: kSpacingSection * scale),
-            Expanded(
-              child: uids.isEmpty
-                  ? ProfileGutter(
-                      child: Text(
-                        'No friends to show.',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontSize: 13 * scale,
-                          color: tokens.textSecondary,
-                        ),
-                      ),
-                    )
-                  : ListView(
-                      padding: EdgeInsets.zero,
-                      children: [
-                        for (final friendUid in uids)
-                          _FriendOfRow(uid: friendUid),
-                      ],
-                    ),
-            ),
-            Center(
-              child: SondrAction(
-                label: 'Back',
-                supporting: true,
-                onPressed: () => Navigator.of(context).maybePop(),
-              ),
-            ),
-            SizedBox(height: kSpacingSection * scale),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// One person in their friends list. The name comes from that person's own
-/// published profile — the mirror holds nothing but the uid, so a name here
-/// can neither go stale nor be forged.
-class _FriendOfRow extends ConsumerWidget {
-  const _FriendOfRow({required this.uid});
-
-  final String uid;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final tokens = GreyscaleTokens.of(context);
-    final theme = Theme.of(context);
-    final scale = figmaScale(context);
-    final them = ref.watch(publicProfileProvider(uid)).value;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => openProfile(
-        context,
-        ref,
-        uid,
-        handle: them?.handle ?? '',
-        displayName: them?.displayName ?? '',
-      ),
-      child: Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: kProfileGutter * scale,
-          vertical: 10 * scale,
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 36 * scale,
-              height: 36 * scale,
-              decoration: BoxDecoration(
-                color: tokens.surface,
-                shape: BoxShape.circle,
-              ),
-            ),
-            SizedBox(width: kSpacingBase * scale),
-            Expanded(
-              child: Text(
-                them?.handle.isNotEmpty == true ? them!.handle : 'Someone',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontSize: 15 * scale,
-                  fontWeight: FontWeight.w700,
-                  color: tokens.textPrimary,
-                ),
-              ),
-            ),
-          ],
-        ),
+        ],
       ),
     );
   }

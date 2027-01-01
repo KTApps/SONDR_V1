@@ -20,6 +20,21 @@ enum SessionBox {
     return map
   }
 
+  /// The session Stop last took away, by the instant it started — the
+  /// same key and the same text PrefsSessionStore writes in Dart
+  /// (`sondr.session.ended`, the start in milliseconds as a string).
+  static let endedKey = "sondr.session.ended"
+
+  /// Whether [session] is the one Stop last took away. A new session has
+  /// a new start, so nothing else is ever refused.
+  static func wasEnded(_ session: [String: Any], in defaults: UserDefaults?) -> Bool {
+    guard
+      let started = (session["startedAt"] as? NSNumber)?.int64Value,
+      let ended = defaults?.string(forKey: endedKey)
+    else { return false }
+    return ended == String(started)
+  }
+
   /// One key, one value, one call: the whole session is replaced or none of
   /// it is. There is no state in which half a session is written down.
   @discardableResult

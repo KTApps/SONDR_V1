@@ -52,9 +52,17 @@ const LinearGradient kMilestoneScrim = LinearGradient(
 /// The card's no-photo page, and what the share review shows for a
 /// milestone posted without a photo.
 class MilestoneNoPhotoFrame extends StatelessWidget {
-  const MilestoneNoPhotoFrame({super.key, required this.milestoneHours});
+  const MilestoneNoPhotoFrame({
+    super.key,
+    required this.milestoneHours,
+    this.figure,
+  });
 
   final int? milestoneHours;
+
+  /// What the ring says in place of "N hours": a finished task's whole
+  /// time, alone. Null for a milestone.
+  final String? figure;
 
   @override
   Widget build(BuildContext context) {
@@ -70,8 +78,8 @@ class MilestoneNoPhotoFrame extends StatelessWidget {
               child: MilestoneRing(
                 onPhoto: false,
                 center: MilestoneRingCentre(
-                  figure: '${milestoneHours ?? ''}',
-                  unit: 'hours',
+                  figure: figure ?? '${milestoneHours ?? ''}',
+                  unit: figure == null ? 'hours' : '',
                   onPhoto: false,
                 ),
               ),

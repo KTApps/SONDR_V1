@@ -63,6 +63,9 @@ const double kArrangeOutline = 2;
 const String kKeepTitle = 'Keep it private?';
 const String kKeepBody = 'It’s saved to your milestones. Only you will see it.';
 
+/// The way out of a share that keeps nothing: a finished task's.
+const String kNotNowLabel = 'Not now';
+
 const Key kArrangePreviewKey = Key('sondr-arrange-preview');
 const Key kArrangeStripKey = Key('sondr-arrange-strip');
 const Key kArrangeHelpKey = Key('sondr-arrange-help');
@@ -74,7 +77,15 @@ class MilestoneArrangeScreen extends ConsumerStatefulWidget {
     required this.milestoneHours,
     this.initial,
     this.onKeep,
+    this.figure,
   });
+
+  /// What the ring says in place of "N hours": a finished task's whole
+  /// time. With it the screen is a finished task's, and its way out is
+  /// "Not now" — nothing was taken here to be kept.
+  final String? figure;
+
+  bool get _isFinished => figure != null;
 
   /// Every photo of the band, oldest first, the new shot last.
   final List<ArrangeEntry> entries;
@@ -142,6 +153,11 @@ class _MilestoneArrangeScreenState extends ConsumerState<MilestoneArrangeScreen>
 
   Future<void> _keep() async {
     if (_busy) return;
+    // A finished task: nothing to keep, only a share to put off.
+    if (widget._isFinished) {
+      Navigator.of(context).pop(const ArrangeOutcome(ArrangeOutcomeKind.kept));
+      return;
+    }
     final yes = await showSondrConfirm(
       context,
       title: kKeepTitle,
@@ -246,7 +262,7 @@ class _MilestoneArrangeScreenState extends ConsumerState<MilestoneArrangeScreen>
               Row(
                 children: [
                   SondrAction(
-                    label: 'Keep',
+                    label: widget._isFinished ? kNotNowLabel : 'Keep',
                     supporting: true,
                     fontSize: 14,
                     onPressed: _busy ? null : _keep,
@@ -304,7 +320,10 @@ class _MilestoneArrangeScreenState extends ConsumerState<MilestoneArrangeScreen>
     final tokens = GreyscaleTokens.of(context);
     final order = _arrangement.order;
     if (order.isEmpty) {
-      return MilestoneNoPhotoFrame(milestoneHours: widget.milestoneHours);
+      return MilestoneNoPhotoFrame(
+        milestoneHours: widget.milestoneHours,
+        figure: widget.figure,
+      );
     }
     final tiles = collageTiles(frame, order.length);
     return Stack(
@@ -334,8 +353,8 @@ class _MilestoneArrangeScreenState extends ConsumerState<MilestoneArrangeScreen>
             child: MilestoneRing(
               onPhoto: true,
               center: MilestoneRingCentre(
-                figure: '${widget.milestoneHours}',
-                unit: 'hours',
+                figure: widget.figure ?? '${widget.milestoneHours}',
+                unit: widget.figure == null ? 'hours' : '',
                 onPhoto: true,
               ),
             ),

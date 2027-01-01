@@ -15,7 +15,38 @@ class Collage {
     this.coverUrl,
     this.thumbUrl,
     this.postId,
+    this.kind,
+    this.taskName,
+    this.totalSeconds,
+    this.days,
+    this.sessions,
   });
+
+  /// The [milestoneHours] a finished task's record is kept under. No
+  /// milestone is at 0 hours, so `{taskId}_0` is free, and everything
+  /// keyed (task, hours) — the share in hand, the cover, the post link —
+  /// works for a finished moment as it does for a milestone.
+  static const int finishedHours = 0;
+
+  /// What the record is of. `'finished'` for a task finished (build 123
+  /// on); null on every milestone collage, before and since.
+  final String? kind;
+
+  /// A finished task's moment: its photos kept together, with the numbers
+  /// it was finished with. Never a milestone — anything that reads a
+  /// collage as "N hours" must leave these out.
+  bool get isFinished => kind == kindFinished;
+
+  static const String kindFinished = 'finished';
+
+  /// The task's name when it was finished. Null on a milestone collage.
+  final String? taskName;
+
+  /// The task's whole time, first day to finish day counted, and how many
+  /// sessions: what it was finished with. Null on a milestone collage.
+  final int? totalSeconds;
+  final int? days;
+  final int? sessions;
 
   final String taskId;
 
@@ -68,6 +99,11 @@ class Collage {
         coverUrl: map['coverUrl'] as String?,
         thumbUrl: map['thumbUrl'] as String?,
         postId: map['postId'] as String?,
+        kind: map['kind'] as String?,
+        taskName: map['taskName'] as String?,
+        totalSeconds: (map['totalSeconds'] as num?)?.toInt(),
+        days: (map['days'] as num?)?.toInt(),
+        sessions: (map['sessions'] as num?)?.toInt(),
       );
 }
 

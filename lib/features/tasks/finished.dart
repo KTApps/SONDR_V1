@@ -43,13 +43,13 @@ const String kPickUpBody = 'It goes back with your tasks, with all its time.';
 
 String _count(int n, String one, String many) => '$n ${n == 1 ? one : many}';
 
-/// "7h 43m over 12 days. It moves to Finished, with its photos kept
+/// "7h 43m over 12 days. It moves to Archive, with its photos kept
 /// together." — the confirm sheet's body.
 String finishBody({required int totalSeconds, required int days}) {
   final over = days > 0
       ? '${formatFinishedTotal(totalSeconds)} over ${_count(days, 'day', 'days')}. '
       : '';
-  return '${over}It moves to Finished, with its photos kept together.';
+  return '${over}It moves to Archive, with its photos kept together.';
 }
 
 /// "12 days · 9 sessions · 14 photos" — the line under a finished post's

@@ -248,7 +248,7 @@ void main() {
       expect(finishQuestion('The Hobbit'), 'Finish The Hobbit?');
       expect(
         finishBody(totalSeconds: 27780, days: 12),
-        '7h 43m over 12 days. It moves to Finished, with its photos kept together.',
+        '7h 43m over 12 days. It moves to Archive, with its photos kept together.',
       );
       expect(finishedTitle('The Hobbit'), 'Finished The Hobbit');
       expect(pickUpQuestion('The Hobbit'), 'Pick up The Hobbit again?');
@@ -268,7 +268,7 @@ void main() {
     test('a task with no time at all still finishes: the body says only what happens', () {
       expect(
         finishBody(totalSeconds: 0, days: 0),
-        'It moves to Finished, with its photos kept together.',
+        'It moves to Archive, with its photos kept together.',
       );
     });
   });
@@ -765,7 +765,7 @@ void main() {
       await finishHobbit(tester, confirm: false);
       expect(find.text('Finish The Hobbit?'), findsOneWidget);
       expect(
-        find.text('7h 43m over 12 days. It moves to Finished, with its photos kept together.'),
+        find.text('7h 43m over 12 days. It moves to Archive, with its photos kept together.'),
         findsOneWidget,
       );
       expect(find.widgetWithText(BlurAnswer, 'Finish'), findsOneWidget);
@@ -1243,7 +1243,7 @@ void main() {
       await tester.tap(tray(kFinishLabel));
       await tester.pumpAndSettle();
       expect(find.text('Finish Knitting?'), findsOneWidget);
-      expect(find.text('It moves to Finished, with its photos kept together.'), findsOneWidget);
+      expect(find.text('It moves to Archive, with its photos kept together.'), findsOneWidget);
       await tester.tap(find.widgetWithText(BlurAnswer, kFinishLabel));
       await tester.pumpAndSettle();
       expect(row('Knitting'), findsNothing);
@@ -1259,7 +1259,7 @@ void main() {
 
         final title = tester.getRect(find.text('Finish The Hobbit?'));
         final body = tester.getRect(
-          find.text('7h 43m over 12 days. It moves to Finished, with its photos kept together.'),
+          find.text('7h 43m over 12 days. It moves to Archive, with its photos kept together.'),
         );
         final finish = tester.getRect(find.widgetWithText(BlurAnswer, kFinishLabel));
         final back = tester.getRect(find.text('Back').hitTestable());

@@ -19,7 +19,6 @@ import 'package:sondr/features/photos/collages_repository.dart';
 import 'package:sondr/features/photos/models/collage.dart';
 import 'package:sondr/features/photos/models/photo.dart';
 import 'package:sondr/features/photos/photos_repository.dart';
-import 'package:sondr/features/profile/milestone_strip.dart';
 import 'package:sondr/features/profile/other_profile_screen.dart';
 import 'package:sondr/features/profile/profile_action_bar.dart';
 import 'package:sondr/features/profile/profile_actions.dart';
@@ -53,16 +52,6 @@ const double fold13 = h13 - kRefBottomInset;
 
 Task _task(String name, {int seconds = 45900}) =>
     Task(id: name, name: name, secondsByDay: {'2026-10-01': seconds});
-
-Photo _photo(int i) => Photo(
-  taskId: 't',
-  taskName: 'Task 0',
-  dayKey: '2026-10-01',
-  timestamp: 1000 + i,
-  sessionSeconds: 60,
-  photoUrl: 'https://x/$i.jpg',
-  storagePath: 'p',
-);
 
 Friendship _friendship({bool accepted = true, String requestedBy = me}) =>
     Friendship(
@@ -241,18 +230,6 @@ void main() {
           ),
           galleryPreviewProvider.overrideWith((ref) async => const <Photo>[]),
           collagesListProvider.overrideWith((ref) async => const <Collage>[]),
-          milestoneStripProvider.overrideWith(
-            (ref) async => [
-              for (var i = 0; i < 2; i++)
-                MilestoneStripEntry(
-                  task: _task('Task 0'),
-                  bandHours: 20,
-                  photo: _photo(i),
-                  crossedAt: 1000 + i,
-                  detail: const BandDetail(collage: null, photos: []),
-                ),
-            ],
-          ),
           friendshipsProvider.overrideWith(
             (ref) => Stream.value(const <Friendship>[]),
           ),

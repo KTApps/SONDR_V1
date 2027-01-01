@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../shared/sondr_action.dart';
 import '../feed/models/post.dart';
 import '../feed/widgets/session_card.dart';
+import '../tasks/finish_task.dart';
+import '../tasks/models/task.dart';
 import 'models/photo.dart';
 import 'share_review_scaffold.dart';
 
@@ -39,6 +41,23 @@ enum ShareState {
   };
 }
 
+/// The least a task must hold, in all, before finishing it is offered
+/// after a session: under a minute there is nothing to call finished.
+const int kFinishAfterSessionFloorSeconds = 60;
+
+/// "Finish (task)", at the top left after a session.
+String finishAfterSessionLabel(String taskName) => 'Finish $taskName';
+
+/// [task] if finishing it may be offered after a session, or null: there
+/// is a task, it is not finished already, and it holds a minute or more
+/// in all — the session just stopped included, which Stop credited before
+/// the camera opened.
+Task? finishableAfterSession(Task? task) {
+  if (task == null || task.finished) return null;
+  if (task.totalSeconds < kFinishAfterSessionFloorSeconds) return null;
+  return task;
+}
+
 /// What the person did with the capture.
 enum ReviewOutcome {
   /// Back to the camera; the shot is discarded.
@@ -69,7 +88,14 @@ class CaptureReviewScreen extends StatelessWidget {
     this.onKeep,
     this.onShare,
     this.canRetake = true,
+    this.finish,
   });
+
+  /// The task this session was for, where finishing it is offered
+  /// ([finishableAfterSession]): "Finish (task)" at the top left, on
+  /// Retake's line. Null — a photo shared later, a task with under a
+  /// minute, one finished already — and nothing is there.
+  final Task? finish;
 
   /// Retake, at the top right. Off when the photo was taken before — a
   /// share from "Your work" — and there is no camera to go back to.
@@ -134,6 +160,15 @@ class CaptureReviewScreen extends StatelessWidget {
           : null,
       onShare: onShare,
       onKeep: onKeep,
+      // Finish, from here: the question first, so Back leaves this screen
+      // exactly as it was; then the photo kept as Keep keeps it, so it is
+      // among the task's photos when they are gathered; then the finish
+      // itself, and its collage and share review over this screen. Done,
+      // the session's own review is over too — kept.
+      cornerLabel: finish == null || !canRetake ? null : finishAfterSessionLabel(finish!.name),
+      onCorner: finish == null
+          ? null
+          : (context, ref, keep) => askToFinishTask(context, ref, finish!, onConfirmed: keep),
       onFinished: (result) => Navigator.of(context).pop(
         result == ShareReviewResult.shared ? ReviewOutcome.shared : ReviewOutcome.kept,
       ),

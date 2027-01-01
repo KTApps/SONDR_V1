@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sondr/core/backend.dart';
 import 'package:sondr/core/theme/app_theme.dart';
 import 'package:sondr/core/theme/greyscale_tokens.dart';
+import 'package:sondr/core/utils/figma_scale.dart';
 import 'package:sondr/features/feed/band_story.dart';
 import 'package:sondr/features/feed/milestone_hints.dart';
 import 'package:sondr/features/feed/milestone_pages.dart';
@@ -791,6 +792,93 @@ void main() {
         tester.widget<Text>(find.ancestor(of: row('Guitar'), matching: find.byType(Text)).first).style!.color,
         tokens.textPrimary,
       );
+    });
+
+    // Build 124: finished is a whole white ring, never a place in a band.
+    group('the finished ring', () {
+      Color barFill(GreyscaleTokens t) => Color.lerp(t.ringTrack, t.ringFillInner, 0.35)!;
+
+      /// The progress bars drawn inside [name]'s row: boxes in the bar's
+      /// own tone.
+      Iterable<ColoredBox> bars(WidgetTester tester, String name, {bool rich = false}) {
+        final label = rich ? find.text(name, findRichText: true) : row(name);
+        final pill = find.ancestor(of: label, matching: find.byType(ClipRRect)).first;
+        final tokens = GreyscaleTokens.of(tester.element(label));
+        return tester
+            .widgetList<ColoredBox>(find.descendant(of: pill, matching: find.byType(ColoredBox)))
+            .where((b) => b.color == barFill(tokens));
+      }
+
+      testWidgets('an active task fills by its place in the band, in grey, and wears no ring', (tester) async {
+        await open(tester);
+        expect(find.byKey(kTaskPillFinishedRingKey), findsNothing);
+        expect(bars(tester, 'The Hobbit'), hasLength(1), reason: '7h 43m of 20h: a grey bar');
+      });
+
+      testWidgets('finished: the whole pill ringed in the completed white, and no bar toward 20 hours', (tester) async {
+        await open(tester);
+        await finishHobbit(tester);
+
+        final ring = find.byKey(kTaskPillFinishedRingKey);
+        expect(ring, findsOneWidget);
+        final box = tester.widget<DecoratedBox>(ring);
+        final tokens = GreyscaleTokens.of(tester.element(ring));
+        expect(tokens.ringFillOuter, const Color(0xFFFAFAFA));
+        final decoration = box.decoration as BoxDecoration;
+        final border = decoration.border! as Border;
+        expect(border.top.color, tokens.ringFillOuter);
+        expect(border.isUniform, isTrue, reason: 'whole: every side, one weight');
+        expect(border.top.width, closeTo(1.5 * figmaScale(tester.element(ring)), 0.001));
+        expect(decoration.color, isNull, reason: 'white is the ring, never a fill');
+        expect(box.position, DecorationPosition.foreground);
+        // The ring is the pill's own edge.
+        final label = find.text('The Hobbit · 7h 43m', findRichText: true);
+        expect(find.ancestor(of: label, matching: ring), findsOneWidget);
+        expect(bars(tester, 'The Hobbit · 7h 43m', rich: true), isEmpty);
+        // Nobody else's pill changed.
+        expect(find.ancestor(of: row('Guitar'), matching: ring), findsNothing);
+        expect(bars(tester, 'Guitar'), hasLength(1));
+      });
+
+      testWidgets('picked up again: the ring goes and the grey bar is back where it was', (tester) async {
+        await open(tester);
+        final before = tester.getSize(find.byWidget(bars(tester, 'The Hobbit').single)).width;
+        await finishHobbit(tester);
+        await tester.tap(find.text('The Hobbit · 7h 43m', findRichText: true));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(BlurAnswer, kPickUpLabel));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(kTaskPillFinishedRingKey), findsNothing);
+        final bar = bars(tester, 'The Hobbit');
+        expect(bar, hasLength(1));
+        expect(tester.getSize(find.byWidget(bar.single)).width, closeTo(before, 0.01));
+      });
+
+      testWidgets('a task from before the field existed is not finished: bar, no ring', (tester) async {
+        await open(tester, docs: {
+          'old': {'name': 'Old', 'secondsByDay': {'2026-01-02': 7200}},
+        });
+        expect(find.byKey(kTaskPillFinishedRingKey), findsNothing);
+        expect(bars(tester, 'Old'), hasLength(1));
+      });
+
+      for (final ts in [0.824, 1.0, 1.235]) {
+        testWidgets('at text size $ts: the ring is the pill, to the point, and the row sits where it sat', (tester) async {
+          await open(tester, textScale: ts);
+          await finishHobbit(tester);
+          final ring = find.byKey(kTaskPillFinishedRingKey);
+          final label = find.text('The Hobbit · 7h 43m', findRichText: true);
+          final pill = find.ancestor(of: label, matching: find.byType(ClipRRect)).first;
+          expect(tester.getRect(ring), tester.getRect(pill));
+          // The same pill as the active one above it: same width, same
+          // height, same left edge.
+          final active = find.ancestor(of: row('Guitar'), matching: find.byType(ClipRRect)).first;
+          expect(tester.getSize(pill), tester.getSize(active));
+          expect(tester.getTopLeft(pill).dx, tester.getTopLeft(active).dx);
+          expect(tester.takeException(), isNull);
+        });
+      }
     });
 
     testWidgets('a finished task cannot be started: tapping it offers to pick it up again', (tester) async {

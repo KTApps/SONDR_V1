@@ -16,7 +16,6 @@ import 'package:sondr/features/friends/friends_repository.dart';
 import 'package:sondr/features/notifications/notifications_repository.dart';
 import 'package:sondr/features/photos/collages_repository.dart';
 import 'package:sondr/features/photos/photos_repository.dart';
-import 'package:sondr/features/profile/milestone_strip.dart';
 import 'package:sondr/features/profile/profile_screen.dart';
 import 'package:sondr/features/tasks/models/task.dart';
 import 'package:sondr/features/tasks/tasks_providers.dart';
@@ -61,7 +60,6 @@ void main() {
           }),
           galleryPreviewProvider.overrideWith((ref) async => const []),
           collagesListProvider.overrideWith((ref) async => const []),
-          milestoneStripProvider.overrideWith((ref) async => const []),
           friendshipsProvider.overrideWith((ref) => Stream.value(const [])),
         ],
         child: MaterialApp(

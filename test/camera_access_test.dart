@@ -1,3 +1,5 @@
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:sondr/features/auth/auth_repository.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -96,6 +98,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            authRepositoryProvider.overrideWithValue(_NoAccount()),
             cameraAccessSourceProvider.overrideWithValue(source),
             appSettingsOpenerProvider.overrideWithValue(() async => settingsOpened++),
             legalPagesProvider.overrideWithValue(_Pages(pagesOpened)),
@@ -232,4 +235,13 @@ class _Pages implements LegalPages {
 
   @override
   Future<void> open(String url) async => opened.add(url);
+}
+
+/// More asks whose account it is for its foot; these tests have nobody.
+class _NoAccount implements AuthRepository {
+  @override
+  User? get currentUser => null;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

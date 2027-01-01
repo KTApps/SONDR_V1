@@ -17,7 +17,6 @@ import 'package:sondr/features/friends/friends_repository.dart';
 import 'package:sondr/features/friends/models/friendship.dart';
 import 'package:sondr/features/photos/models/photo.dart';
 import 'package:sondr/features/photos/photos_repository.dart';
-import 'package:sondr/features/profile/milestone_strip.dart';
 import 'package:sondr/features/shell/how_it_works.dart';
 import 'package:sondr/features/shell/main_shell.dart';
 import 'package:sondr/features/splash/boot_gate.dart';
@@ -365,7 +364,6 @@ void main() {
         ),
         friendshipsProvider.overrideWith((ref) => Stream.value(const <Friendship>[])),
         sessionStoreProvider.overrideWithValue(_NoStore()),
-        milestoneStripProvider.overrideWith((ref) async => const <MilestoneStripEntry>[]),
         galleryPreviewProvider.overrideWith((ref) async => const <Photo>[]),
         bootPrecacheProvider.overrideWith((ref) => (_, _) async {}),
         firstRunStoreProvider.overrideWithValue(store),

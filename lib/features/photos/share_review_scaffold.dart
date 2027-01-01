@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/greyscale_tokens.dart';
+import '../../core/theme/spacing.dart';
 import '../../core/utils/figma_scale.dart';
 import '../../shared/sondr_action.dart';
 import '../../shared/sondr_error.dart';
@@ -33,6 +34,10 @@ const Duration kShareReviewActionsFade = Duration(milliseconds: 150);
 const double kShareReviewGutter = 16;
 const double kShareReviewTop = 12;
 
+/// The corner action's tap area, top to bottom.
+const double kCornerTapHeight = 44;
+const Key kShareReviewCornerKey = Key('sondr-share-review-corner');
+
 /// What was done.
 enum ShareReviewResult { kept, shared }
 
@@ -47,7 +52,30 @@ class ShareReviewScaffold extends ConsumerStatefulWidget {
     this.onShare,
     this.onKeep,
     this.keepLabel,
+    this.cornerLabel,
+    this.onCorner,
+    this.cornerBeside = 14,
   });
+
+  /// A quiet action at the top left, on the line [trailing] is on:
+  /// "Finish (task)" after a session. Laid OVER the page, not in its top
+  /// row, so that nothing else is placed differently for its being there.
+  final String? cornerLabel;
+
+  /// What [cornerLabel] does. It is handed `keep`, which saves privately
+  /// exactly as Keep does (once: a Keep after it saves nothing twice) and
+  /// answers whether it could. Returns whether the screen is done with,
+  /// in which case it finishes as kept.
+  final Future<bool> Function(
+    BuildContext context,
+    WidgetRef ref,
+    Future<bool> Function() keep,
+  )?
+  onCorner;
+
+  /// The size of the action [trailing] is, on the reference canvas: the
+  /// corner's word is centred on that action's line.
+  final double cornerBeside;
 
   /// What the second action is called when it is not "Keep": "Not now",
   /// where there is nothing new to keep and it only puts the share off.
@@ -76,7 +104,8 @@ class ShareReviewScaffold extends ConsumerStatefulWidget {
   bool get canShare => lockedCopy == null;
 
   @override
-  ConsumerState<ShareReviewScaffold> createState() => ShareReviewScaffoldState();
+  ConsumerState<ShareReviewScaffold> createState() =>
+      ShareReviewScaffoldState();
 }
 
 /// Which action is in flight.
@@ -89,6 +118,10 @@ class ShareReviewScaffoldState extends ConsumerState<ShareReviewScaffold> {
   ShareReviewWorking? working;
   String? _error;
   bool _typing = false;
+
+  /// Kept already, by the corner's action: Keep has nothing left to save.
+  bool _kept = false;
+  bool _cornering = false;
 
   bool get busy => working != null;
 
@@ -127,7 +160,7 @@ class ShareReviewScaffoldState extends ConsumerState<ShareReviewScaffold> {
   Future<void> _keep() async {
     if (busy) return;
     setState(() => working = ShareReviewWorking.keeping);
-    final ok = await widget.onKeep?.call(ref) ?? true;
+    final ok = _kept || (await widget.onKeep?.call(ref) ?? true);
     if (!mounted) return;
     if (!ok) {
       setState(() {
@@ -137,6 +170,104 @@ class ShareReviewScaffoldState extends ConsumerState<ShareReviewScaffold> {
       return;
     }
     widget.onFinished(ShareReviewResult.kept);
+  }
+
+  /// Keep's save, for the corner's action: the same words while it runs
+  /// and the same line if it fails, and the screen stays up either way.
+  Future<bool> _keepForCorner() async {
+    if (_kept) return true;
+    setState(() => working = ShareReviewWorking.keeping);
+    var ok = false;
+    try {
+      ok = await widget.onKeep?.call(ref) ?? true;
+    } catch (e) {
+      debugPrint('SONDR review keep error: ${e.runtimeType}');
+    }
+    if (!mounted) return ok;
+    setState(() {
+      working = null;
+      _kept = ok;
+      _error = ok ? null : 'Couldn’t save the photo. Please try again.';
+    });
+    return ok;
+  }
+
+  Future<void> _corner() async {
+    if (busy || _cornering) return;
+    _cornering = true;
+    var done = false;
+    try {
+      done = await widget.onCorner!(context, ref, _keepForCorner);
+    } finally {
+      _cornering = false;
+    }
+    if (!mounted || !done) return;
+    widget.onFinished(ShareReviewResult.kept);
+  }
+
+  /// The corner's action, over the top row: its word centred on the
+  /// trailing action's line, from the gutter, stopping short of that
+  /// action however long the word is.
+  Widget _cornerLayer(
+    BuildContext context,
+    GreyscaleTokens tokens,
+    ThemeData theme,
+    double scale,
+  ) {
+    final row = SondrAction.heightOf(context, fontSize: widget.cornerBeside);
+    final reach = row > kCornerTapHeight ? row : kCornerTapHeight;
+    final top = kShareReviewTop * scale + (row - reach) / 2;
+    return Positioned(
+      top: top < 0 ? 0 : top,
+      left: 0,
+      right: 0,
+      child: Row(
+        children: [
+          Flexible(
+            child: GestureDetector(
+              key: kShareReviewCornerKey,
+              behavior: HitTestBehavior.opaque,
+              onTap: busy ? null : _corner,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: reach,
+                  minWidth: kCornerTapHeight,
+                ),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  widthFactor: 1,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: kShareReviewGutter),
+                    child: Text(
+                      widget.cornerLabel!,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontSize: 13 * scale,
+                        fontWeight: FontWeight.w400,
+                        color: tokens.textTertiary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SizedBox(width: kSpacingBase * scale),
+          // The trailing action's own width, kept clear: drawn by the row
+          // beneath, and tapped there.
+          if (widget.trailing != null)
+            Visibility(
+              visible: false,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              child: ExcludeSemantics(child: widget.trailing!),
+            ),
+        ],
+      ),
+    );
   }
 
   Future<void> _share() async {
@@ -163,98 +294,121 @@ class ShareReviewScaffoldState extends ConsumerState<ShareReviewScaffold> {
     return Scaffold(
       backgroundColor: tokens.background,
       body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Stack(
           children: [
-            SizedBox(height: kShareReviewTop * scale),
-            Row(
-              children: [
-                ?widget.leading,
-                const Spacer(),
-                ?widget.trailing,
-              ],
-            ),
-            Expanded(
-              child: SingleChildScrollView(
-                controller: _scroll,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: kShareReviewGutter),
-                      child: AbsorbPointer(absorbing: busy, child: widget.card(_captionText)),
-                    ),
-                    SizedBox(height: 12 * scale),
-                    if (widget.canShare) _captionField(tokens, theme, scale),
-                    // Typing: the field's cursor line ends the reply
-                    // composer's clearance above the keyboard, which is
-                    // where this list now ends. Otherwise its own air.
-                    SizedBox(
-                      height: _typing
-                          ? replyComposerClearance(context) - kCaptionFieldPad * scale
-                          : 12 * scale,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            // Share and Keep go while the caption is typed — out of the
-            // layout, not merely under the keyboard — and come back when it
-            // closes, each way in a short fade.
-            AnimatedSwitcher(
-              duration: kShareReviewActionsFade,
-              child: _typing
-                  ? const SizedBox.shrink(key: ValueKey('typing'))
-                  : Column(
-                      key: const ValueKey('actions'),
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (_error != null) ...[
-                          SondrError(_error!, textAlign: TextAlign.center),
-                          SizedBox(height: 6 * scale),
-                        ],
-                        // Share above Keep; locked, the reason stands where
-                        // Share would, and Keep is the one action.
-                        if (widget.canShare)
-                          Center(
-                            child: SondrAction(
-                              label: working == ShareReviewWorking.sharing ? 'Sharing…' : 'Share',
-                              onPressed: busy ? null : _share,
-                            ),
-                          )
-                        else
-                          Padding(
-                            padding: EdgeInsets.symmetric(vertical: 12 * scale),
-                            child: Text(
-                              widget.lockedCopy!,
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                fontSize: 12 * scale,
-                                color: tokens.textTertiary,
-                              ),
-                            ),
-                          ),
-                        Center(
-                          child: SondrAction(
-                            label: widget.keepLabel ??
-                                (working == ShareReviewWorking.keeping ? 'Keeping…' : 'Keep'),
-                            supporting: widget.canShare,
-                            onPressed: busy ? null : _keep,
-                          ),
-                        ),
-                      ],
-                    ),
-            ),
+            Positioned.fill(child: _page(context, tokens, theme, scale)),
+            if (widget.cornerLabel != null && widget.onCorner != null)
+              _cornerLayer(context, tokens, theme, scale),
           ],
         ),
       ),
     );
   }
 
+  Widget _page(
+    BuildContext context,
+    GreyscaleTokens tokens,
+    ThemeData theme,
+    double scale,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(height: kShareReviewTop * scale),
+        Row(children: [?widget.leading, const Spacer(), ?widget.trailing]),
+        Expanded(
+          child: SingleChildScrollView(
+            controller: _scroll,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: kShareReviewGutter,
+                  ),
+                  child: AbsorbPointer(
+                    absorbing: busy,
+                    child: widget.card(_captionText),
+                  ),
+                ),
+                SizedBox(height: 12 * scale),
+                if (widget.canShare) _captionField(tokens, theme, scale),
+                // Typing: the field's cursor line ends the reply
+                // composer's clearance above the keyboard, which is
+                // where this list now ends. Otherwise its own air.
+                SizedBox(
+                  height: _typing
+                      ? replyComposerClearance(context) -
+                            kCaptionFieldPad * scale
+                      : 12 * scale,
+                ),
+              ],
+            ),
+          ),
+        ),
+        // Share and Keep go while the caption is typed — out of the
+        // layout, not merely under the keyboard — and come back when it
+        // closes, each way in a short fade.
+        AnimatedSwitcher(
+          duration: kShareReviewActionsFade,
+          child: _typing
+              ? const SizedBox.shrink(key: ValueKey('typing'))
+              : Column(
+                  key: const ValueKey('actions'),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_error != null) ...[
+                      SondrError(_error!, textAlign: TextAlign.center),
+                      SizedBox(height: 6 * scale),
+                    ],
+                    // Share above Keep; locked, the reason stands where
+                    // Share would, and Keep is the one action.
+                    if (widget.canShare)
+                      Center(
+                        child: SondrAction(
+                          label: working == ShareReviewWorking.sharing
+                              ? 'Sharing…'
+                              : 'Share',
+                          onPressed: busy ? null : _share,
+                        ),
+                      )
+                    else
+                      Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12 * scale),
+                        child: Text(
+                          widget.lockedCopy!,
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontSize: 12 * scale,
+                            color: tokens.textTertiary,
+                          ),
+                        ),
+                      ),
+                    Center(
+                      child: SondrAction(
+                        label:
+                            widget.keepLabel ??
+                            (working == ShareReviewWorking.keeping
+                                ? 'Keeping…'
+                                : 'Keep'),
+                        supporting: widget.canShare,
+                        onPressed: busy ? null : _keep,
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+
   /// A bare field: no box, no line, the words centred. 14, unscaled, as
   /// the card's own numbers are.
   Widget _captionField(GreyscaleTokens tokens, ThemeData theme, double scale) {
-    final style = theme.textTheme.bodyMedium?.copyWith(fontSize: 14, color: tokens.textPrimary);
+    final style = theme.textTheme.bodyMedium?.copyWith(
+      fontSize: 14,
+      color: tokens.textPrimary,
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: kShareReviewGutter),
       child: TextField(
@@ -273,7 +427,9 @@ class ShareReviewScaffoldState extends ConsumerState<ShareReviewScaffold> {
         enabled: !busy,
         decoration: InputDecoration(
           isDense: true,
-          contentPadding: EdgeInsets.symmetric(vertical: kCaptionFieldPad * scale),
+          contentPadding: EdgeInsets.symmetric(
+            vertical: kCaptionFieldPad * scale,
+          ),
           border: InputBorder.none,
           enabledBorder: InputBorder.none,
           focusedBorder: InputBorder.none,

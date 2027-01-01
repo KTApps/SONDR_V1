@@ -496,11 +496,14 @@ class _TaskMenuPanelState extends ConsumerState<_TaskMenuPanel> {
                             scale: scale,
                             label: task.name,
                             // A finished task is not filling toward
-                            // anything: its whole time stands after its
-                            // name instead, and the bar is empty.
-                            progress: !_archived && task.finished
-                                ? 0
-                                : task.milestoneProgress,
+                            // anything: no part of the bar is drawn, and
+                            // the pill wears the whole white ring of a
+                            // thing done — under Archived too, where its
+                            // place in a 20-hour band would be as untrue.
+                            // Picked up again, the field is gone and the
+                            // grey bar is back.
+                            progress: task.finished ? 0 : task.milestoneProgress,
+                            finished: task.finished,
                             finishedTotal: !_archived && task.finished
                                 ? formatFinishedTotal(task.totalSeconds)
                                 : null,
@@ -701,6 +704,9 @@ class _DraftPill extends StatelessWidget {
   }
 }
 
+/// The whole white ring on a finished task's pill.
+const Key kTaskPillFinishedRingKey = ValueKey('task-pill-finished-ring');
+
 class _TaskPill extends StatelessWidget {
   const _TaskPill({
     required this.scale,
@@ -708,7 +714,17 @@ class _TaskPill extends StatelessWidget {
     required this.progress,
     required this.onTap,
     this.finishedTotal,
+    this.finished = false,
   });
+
+  /// A finished task: the whole pill ringed in the completed tone, and no
+  /// progress drawn. White is a thing done, never a fill — a solid white
+  /// pill would be the loudest thing on the screen and leave the name
+  /// nothing to be read against — so the pill's edge is the ring, whole.
+  final bool finished;
+
+  /// The finished ring's weight, before scale.
+  static const double finishedRingWidth = 1.5;
 
   /// A finished task's whole time ("7h 43m"), after its name. With it the
   /// name is in the secondary grey and the time in the tertiary: done,
@@ -757,13 +773,25 @@ class _TaskPill extends StatelessWidget {
       onTap: onTap,
       child: SizedBox(
         height: height,
-        child: ClipRRect(
+        child: DecoratedBox(
+          key: finished ? kTaskPillFinishedRingKey : null,
+          position: DecorationPosition.foreground,
+          decoration: finished
+              ? BoxDecoration(
+                  borderRadius: BorderRadius.circular(height / 2),
+                  border: Border.all(
+                    color: tokens.ringFillOuter,
+                    width: finishedRingWidth * scale,
+                  ),
+                )
+              : const BoxDecoration(),
+          child: ClipRRect(
           borderRadius: BorderRadius.circular(height / 2),
           child: Stack(
             fit: StackFit.expand,
             children: [
               ColoredBox(color: remainder),
-              if (shown > 0)
+              if (shown > 0 && !finished)
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final width = constraints.maxWidth * shown;
@@ -810,6 +838,7 @@ class _TaskPill extends StatelessWidget {
                 ),
               ),
             ],
+          ),
           ),
         ),
       ),

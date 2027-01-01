@@ -13,7 +13,8 @@ import 'tasks_providers.dart';
 /// reads to show finished things.
 ///
 /// A task is finished when its owner says it is done — the book read. It
-/// moves after the active tasks and cannot be started; its photos are kept
+/// leaves the Tasks menu for the head of Archive and cannot be started
+/// until it is picked up again; its photos are kept
 /// together as one collage, which may be shared like a milestone. Nothing
 /// here needs a record made for it: the numbers come from the seconds the
 /// task has always kept by day, the session log where there is one, and
@@ -154,7 +155,9 @@ class FinishedStats {
       'FinishedStats($totalSeconds s, $days days, $sessions sessions, $photos photos)';
 }
 
-/// Every finished task, archived ones included, newest finish first.
+/// Every finished task, archived ones included, newest finish first: the
+/// head of the Archive view, and the middle of every list of tasks to
+/// choose from (active, then these, then the archived).
 final finishedTasksProvider = Provider<List<Task>>((ref) {
   final tasks = [
     for (final t in ref.watch(tasksProvider).value ?? const <Task>[])

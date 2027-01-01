@@ -288,18 +288,31 @@ number only — no names, tasks or times, and the data could not give them.
 
 ## Finishing a task
 
-Swipe a task in the Tasks list → **Finish**. The task is marked done, its
-photos are kept together as one "moment", and the same collage + share
-review as a milestone is offered ("Share" / "Not now").
+Swipe a task in the Tasks list → **Finish** (or "Finish <task>" on the
+after-session review). The task is marked done, its photos are kept
+together as one "moment", and the same collage + share review as a
+milestone is offered ("Share" / "Not now").
 
 - **A task is finished by one optional field, `finishedAt`** (epoch ms) on
   `users/{uid}/tasks/{id}`. Missing means not finished, which is every task
-  written before build 123. "Pick up again" deletes the field. Nothing else
-  on the task is touched — not a second, not the archive flag.
+  written before build 123. "Pick up again" deletes the field — and clears
+  `archived` if the task was also put away, so it is back in the Tasks
+  menu. Not a second is touched.
 - **Three lists, each task in exactly one**: `activeTasksProvider` (not
-  archived, not finished), `finishedShelfProvider` (finished, not
-  archived), `archivedTasksProvider` (archived, finished or not). A
-  finished task is never `selectedTaskProvider`, so it cannot be started.
+  archived, not finished), `finishedTasksProvider` (finished, archived or
+  not, newest finished first), `archivedTasksProvider` (archived and not
+  finished). A finished task is never `selectedTaskProvider`, so it cannot
+  be started.
+- **Finished tasks live in Archive** (build 125). The Tasks menu lists
+  only tasks in progress. The sheet's Archive view lists the finished
+  first, then the archived as before, with no labels. A finished row is
+  the menu's pill with the whole bar in `ringFillInner` (#ADADAD), the
+  name in `background` (#0A0A0A) and the total right-aligned in
+  `ringTrack` (#3A3A3A) at 12; there is no outline (124's white ring on
+  the pill is gone). A tap asks "Pick up <task> again?"; its swipe tray is
+  Delete alone. Every task picker (the calendar's Tasks tab, Profile's
+  "All tasks") lists active → finished → archived. Profile tiles and
+  finished posts keep their whole white ring.
 - **The numbers come from what the task already holds**
   ([finished.dart](lib/features/tasks/finished.dart)): total from
   `secondsByDay`; days from the first day with time to the finish day,

@@ -167,8 +167,10 @@ double _panelHeightFor(double listHeight) =>
 /// Two lists, one sheet. The active list is the default: pills, "Add Task"
 /// centred, and "Archive" hard right at the same weight and tone — two
 /// actions of equal standing, told apart by position. "Archive" swaps the
-/// SAME sheet over to the put-away tasks — same pills, same progress bars —
-/// where the footer is a single grey "Back". The mode is local to the open
+/// SAME sheet over to what is done with: the finished tasks first, newest
+/// first, each a whole light bar with its name dark on it and its time at
+/// the right end; then the put-away tasks — same pills, same progress
+/// bars. The footer there is a single grey "Back". The mode is local to the open
 /// sheet, so closing the dropdown and reopening it always lands on the active
 /// list.
 class _TaskMenuPanel extends ConsumerStatefulWidget {
@@ -279,6 +281,13 @@ class _TaskMenuPanelState extends ConsumerState<_TaskMenuPanel> {
     _arrived(task);
   }
 
+  /// "Pick up (task) again?" — and, picked up, the sheet turns back to the
+  /// Tasks menu, where the task now is with the bar it had.
+  Future<void> _pickUp(Task task) async {
+    final picked = await askToPickUpTask(context, ref, task);
+    if (picked && mounted) setState(() => _archived = false);
+  }
+
   /// Rows on their way out: collapsed over 180ms (the habits list's move)
   /// so the rows below visibly slide up, then removed by the refresh.
   ///
@@ -332,14 +341,15 @@ class _TaskMenuPanelState extends ConsumerState<_TaskMenuPanel> {
     final tokens = GreyscaleTokens.of(context);
     final theme = Theme.of(context);
     final scale = figmaScale(context);
-    // Active first, then what is finished: done, so not offered to start,
-    // but not put away either. Archived tasks keep their own view.
+    // The menu is the tasks in progress and nothing else. What is finished
+    // lives in Archive, ahead of what was only put away: newest finished
+    // first, then the archived as they always were.
     final tasks = _archived
-        ? ref.watch(archivedTasksProvider)
-        : [
-            ...ref.watch(activeTasksProvider),
-            ...ref.watch(finishedShelfProvider),
-          ];
+        ? [
+            ...ref.watch(finishedTasksProvider),
+            ...ref.watch(archivedTasksProvider),
+          ]
+        : ref.watch(activeTasksProvider);
 
     // Only the archived view says when it is empty. An empty ACTIVE list is a
     // first run, and "Add Task" directly beneath it is the whole answer.
@@ -445,6 +455,9 @@ class _TaskMenuPanelState extends ConsumerState<_TaskMenuPanel> {
                           SizedBox(height: _panelSpacing * scale),
                       itemBuilder: (context, i) {
                         final task = tasks[i];
+                        // Only ever in Archive: the menu lists no finished
+                        // task.
+                        final done = _archived && task.finished;
                         // The app's one swipe: left to reveal, tray on the
                         // right, exactly as Friends and the comments sheet do
                         // it. Reveal, never dismiss — the gesture uncovers the
@@ -470,22 +483,25 @@ class _TaskMenuPanelState extends ConsumerState<_TaskMenuPanel> {
                                 )
                               : SondrSwipeRow(
                           actions: [
-                            if (!_archived && !task.finished)
+                            if (!_archived)
                               _PillTrayAction(
                                 label: 'Rename',
                                 onTap: () => _openRename(task),
                               ),
                             // Done with it: beside Archive, which only
                             // puts a task out of the way.
-                            if (!_archived && !task.finished)
+                            if (!_archived)
                               _PillTrayAction(
                                 label: kFinishLabel,
                                 onTap: () => askToFinishTask(context, ref, task),
                               ),
-                            _PillTrayAction(
-                              label: _archived ? 'Unarchive' : 'Archive',
-                              onTap: () => _setArchived(task, !_archived),
-                            ),
+                            // A finished task is not archived or brought
+                            // back: it is picked up again, by a tap.
+                            if (!done)
+                              _PillTrayAction(
+                                label: _archived ? 'Unarchive' : 'Archive',
+                                onTap: () => _setArchived(task, !_archived),
+                              ),
                             if (_archived)
                               _PillTrayAction(
                                 label: 'Delete',
@@ -495,16 +511,11 @@ class _TaskMenuPanelState extends ConsumerState<_TaskMenuPanel> {
                           child: _TaskPill(
                             scale: scale,
                             label: task.name,
-                            // A finished task is not filling toward
-                            // anything: no part of the bar is drawn, and
-                            // the pill wears the whole white ring of a
-                            // thing done — under Archived too, where its
-                            // place in a 20-hour band would be as untrue.
-                            // Picked up again, the field is gone and the
-                            // grey bar is back.
-                            progress: task.finished ? 0 : task.milestoneProgress,
-                            finished: task.finished,
-                            finishedTotal: !_archived && task.finished
+                            // Done is the whole bar, not a place in a
+                            // 20-hour band. Picked up again it is back in
+                            // the menu with the grey bar it had.
+                            progress: done ? 1 : task.milestoneProgress,
+                            finishedTotal: done
                                 ? formatFinishedTotal(task.totalSeconds)
                                 : null,
                             // An archived pill is a record, not a choice —
@@ -512,10 +523,10 @@ class _TaskMenuPanelState extends ConsumerState<_TaskMenuPanel> {
                             // back with Unarchive first.
                             // A finished one cannot be started either:
                             // tapping it offers to pick it up again.
-                            onTap: _archived
+                            onTap: done
+                                ? () => _pickUp(task)
+                                : _archived
                                 ? null
-                                : task.finished
-                                ? () => askToPickUpTask(context, ref, task)
                                 : () => Navigator.of(context).pop(task.id),
                           ),
                         ),
@@ -704,8 +715,9 @@ class _DraftPill extends StatelessWidget {
   }
 }
 
-/// The whole white ring on a finished task's pill.
-const Key kTaskPillFinishedRingKey = ValueKey('task-pill-finished-ring');
+/// A finished task's whole bar, and its total at the pill's right end.
+const Key kTaskPillDoneBarKey = ValueKey('task-pill-done-bar');
+const Key kTaskPillDoneTotalKey = ValueKey('task-pill-done-total');
 
 class _TaskPill extends StatelessWidget {
   const _TaskPill({
@@ -714,22 +726,19 @@ class _TaskPill extends StatelessWidget {
     required this.progress,
     required this.onTap,
     this.finishedTotal,
-    this.finished = false,
   });
 
-  /// A finished task: the whole pill ringed in the completed tone, and no
-  /// progress drawn. White is a thing done, never a fill — a solid white
-  /// pill would be the loudest thing on the screen and leave the name
-  /// nothing to be read against — so the pill's edge is the ring, whole.
-  final bool finished;
-
-  /// The finished ring's weight, before scale.
-  static const double finishedRingWidth = 1.5;
-
-  /// A finished task's whole time ("7h 43m"), after its name. With it the
-  /// name is in the secondary grey and the time in the tertiary: done,
-  /// and still here.
+  /// A finished task's whole time ("7h 43m"). With it the pill is a thing
+  /// done: the bar filled end to end in the light grey, the name dark on
+  /// it, and this at the right end, darker grey, at the metadata size. The
+  /// same pill otherwise — size, radius, the name centred in the same type.
   final String? finishedTotal;
+
+  /// The total's size before scale: Metadata.
+  static const double totalSize = 12;
+
+  /// Between the name and the total, at the least.
+  static const double totalGap = 8;
 
   /// Shared with [_DraftPill], so an empty pill and a named one cannot drift.
   static const double height = _height;
@@ -748,6 +757,13 @@ class _TaskPill extends StatelessWidget {
   static Color trackColour(GreyscaleTokens tokens) =>
       Color.lerp(tokens.surface, tokens.ringTrack, 0.5)!;
 
+  /// A finished pill's three tones, all the app's own: the bar is the
+  /// inner ring's fill (#ADADAD), the name the page's background (#0A0A0A)
+  /// and the total the ring's track (#3A3A3A).
+  static Color doneBar(GreyscaleTokens tokens) => tokens.ringFillInner;
+  static Color doneName(GreyscaleTokens tokens) => tokens.background;
+  static Color doneTotal(GreyscaleTokens tokens) => tokens.ringTrack;
+
   static const double _height = 28;
 
   /// Figma-reference scale, so pills grow with the panel around them.
@@ -763,35 +779,51 @@ class _TaskPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = GreyscaleTokens.of(context);
     final height = _height * scale;
+    final total = finishedTotal;
+    final done = total != null;
     final shown = shownProgress(progress);
     final remainder = trackColour(tokens);
     final fill = Color.lerp(tokens.ringTrack, tokens.ringFillInner, 0.35)!;
     final nameStyle = labelStyleOf(context);
+
+    Widget name(TextStyle style) => Text(
+      label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      textAlign: TextAlign.center,
+      style: style,
+    );
+
+    // The total, at the right end. The name keeps the pill's centre: the
+    // same width is held back on the left, unseen, so the name's room is
+    // the middle of the pill and a long one stops short of the total.
+    Widget totalText({Key? key}) => Text(
+      total!,
+      key: key,
+      maxLines: 1,
+      softWrap: false,
+      style: nameStyle.copyWith(
+        fontSize: totalSize * scale,
+        fontWeight: FontWeight.w400,
+        color: doneTotal(tokens),
+      ),
+    );
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: SizedBox(
         height: height,
-        child: DecoratedBox(
-          key: finished ? kTaskPillFinishedRingKey : null,
-          position: DecorationPosition.foreground,
-          decoration: finished
-              ? BoxDecoration(
-                  borderRadius: BorderRadius.circular(height / 2),
-                  border: Border.all(
-                    color: tokens.ringFillOuter,
-                    width: finishedRingWidth * scale,
-                  ),
-                )
-              : const BoxDecoration(),
-          child: ClipRRect(
+        child: ClipRRect(
           borderRadius: BorderRadius.circular(height / 2),
           child: Stack(
             fit: StackFit.expand,
             children: [
-              ColoredBox(color: remainder),
-              if (shown > 0 && !finished)
+              if (done)
+                ColoredBox(key: kTaskPillDoneBarKey, color: doneBar(tokens))
+              else
+                ColoredBox(color: remainder),
+              if (shown > 0 && !done)
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final width = constraints.maxWidth * shown;
@@ -808,37 +840,30 @@ class _TaskPill extends StatelessWidget {
               Center(
                 child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: 14 * scale),
-                  child: finishedTotal == null
-                      ? Text(
-                          label,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: nameStyle,
-                        )
-                      : Text.rich(
-                          TextSpan(
-                            text: label,
-                            children: [
-                              TextSpan(
-                                text: ' · $finishedTotal',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w400,
-                                  color: tokens.textTertiary,
-                                ),
+                  child: !done
+                      ? name(nameStyle)
+                      : Row(
+                          children: [
+                            Visibility(
+                              visible: false,
+                              maintainSize: true,
+                              maintainAnimation: true,
+                              maintainState: true,
+                              child: ExcludeSemantics(child: totalText()),
+                            ),
+                            SizedBox(width: totalGap * scale),
+                            Expanded(
+                              child: name(
+                                nameStyle.copyWith(color: doneName(tokens)),
                               ),
-                            ],
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: nameStyle.copyWith(
-                            color: tokens.textSecondary,
-                          ),
+                            ),
+                            SizedBox(width: totalGap * scale),
+                            totalText(key: kTaskPillDoneTotalKey),
+                          ],
                         ),
                 ),
               ),
             ],
-          ),
           ),
         ),
       ),

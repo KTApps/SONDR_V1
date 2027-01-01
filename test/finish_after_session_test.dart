@@ -328,7 +328,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Finish Spanish?'), findsOneWidget);
         expect(
-          find.text('2h 20m over 12 days. It moves to Finished, with its photos kept together.'),
+          find.text('2h 20m over 12 days. It moves to Archive, with its photos kept together.'),
           findsOneWidget,
         );
         // Nothing is kept or written for the asking.

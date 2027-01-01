@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sondr/core/backend.dart';
@@ -288,11 +290,11 @@ void main() {
       final c = container(repo());
       await c.read(tasksProvider.future);
       expect([for (final t in c.read(activeTasksProvider)) t.name], ['Guitar', 'The Hobbit']);
-      expect(c.read(finishedShelfProvider), isEmpty);
+      expect(c.read(finishedTasksProvider), isEmpty);
 
       await c.read(tasksProvider.notifier).finishTask('hobbit', at: finishDay);
       expect([for (final t in c.read(activeTasksProvider)) t.name], ['Guitar']);
-      expect([for (final t in c.read(finishedShelfProvider)) t.name], ['The Hobbit']);
+      expect([for (final t in c.read(finishedTasksProvider)) t.name], ['The Hobbit']);
       expect([for (final t in c.read(archivedTasksProvider)) t.name], ['Spanish']);
       expect(c.read(finishedCountProvider), 1);
       // Not a second moved, on a repository that can only write whole tasks.
@@ -320,14 +322,26 @@ void main() {
       expect(c.read(tasksProvider).value!.firstWhere((t) => t.id == 'hobbit').totalSeconds, 27780);
     });
 
-    test('finished and then archived: with the archived, and still counted as finished', () async {
+    test('finished and then archived: listed once, with the finished, and not with the archived', () async {
       final c = container(repo());
       await c.read(tasksProvider.future);
       await c.read(tasksProvider.notifier).finishTask('hobbit', at: finishDay);
       await c.read(tasksProvider.notifier).setArchived('hobbit', true);
-      expect(c.read(finishedShelfProvider), isEmpty);
-      expect([for (final t in c.read(archivedTasksProvider)) t.name], ['Spanish', 'The Hobbit']);
+      expect([for (final t in c.read(finishedTasksProvider)) t.name], ['The Hobbit']);
+      expect([for (final t in c.read(archivedTasksProvider)) t.name], ['Spanish']);
+      expect(c.read(activeTasksProvider).map((t) => t.name), ['Guitar']);
       expect(c.read(finishedCountProvider), 1);
+    });
+
+    test('the finished are newest finished first, whatever their names', () async {
+      final c = container(repo());
+      await c.read(tasksProvider.future);
+      await c.read(tasksProvider.notifier).finishTask('hobbit', at: finishDay);
+      await c.read(tasksProvider.notifier).finishTask('guitar', at: finishDay.add(const Duration(days: 2)));
+      expect([for (final t in c.read(finishedTasksProvider)) t.name], ['Guitar', 'The Hobbit']);
+      await c.read(tasksProvider.notifier).pickUpTask('guitar');
+      await c.read(tasksProvider.notifier).finishTask('guitar', at: finishDay.subtract(const Duration(days: 2)));
+      expect([for (final t in c.read(finishedTasksProvider)) t.name], ['The Hobbit', 'Guitar']);
     });
 
     test('the local backend finishes by the field, as Firestore does', () async {
@@ -624,8 +638,9 @@ void main() {
       Map<String, Map<String, dynamic>>? docs,
       _Store? finishedStore,
       bool noStore = false,
+      Size phone = const Size(390, 844),
     }) async {
-      tester.view.physicalSize = const Size(390 * 3, 844 * 3);
+      tester.view.physicalSize = phone * 3;
       tester.view.devicePixelRatio = 3.0;
       addTearDown(tester.view.reset);
       repo = _Repo(docs ?? {
@@ -685,6 +700,37 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    /// The sheet's other view: what is finished, then what was put away.
+    Future<void> toArchive(WidgetTester tester) async {
+      await tester.tap(find.text('Archive').last);
+      await tester.pumpAndSettle();
+    }
+
+    /// The capsule [name]'s row is drawn in.
+    Finder pillOf(String name) => find.ancestor(of: row(name), matching: find.byType(ClipRRect)).first;
+
+    /// The name as written in [name]'s pill.
+    Text nameOf(WidgetTester tester, String name) => tester.widget<Text>(
+      find.descendant(of: find.byType(SondrSwipeRow), matching: find.text(name)),
+    );
+
+    Finder doneBarOf(String name) =>
+        find.descendant(of: pillOf(name), matching: find.byKey(kTaskPillDoneBarKey));
+
+    Finder totalOf(String name) =>
+        find.descendant(of: pillOf(name), matching: find.byKey(kTaskPillDoneTotalKey));
+
+    Color barFill(GreyscaleTokens t) => Color.lerp(t.ringTrack, t.ringFillInner, 0.35)!;
+
+    /// The grey progress bars drawn in [name]'s pill: boxes in the bar's
+    /// own tone.
+    Iterable<ColoredBox> bars(WidgetTester tester, String name) {
+      final tokens = GreyscaleTokens.of(tester.element(row(name)));
+      return tester
+          .widgetList<ColoredBox>(find.descendant(of: pillOf(name), matching: find.byType(ColoredBox)))
+          .where((b) => b.color == barFill(tokens));
+    }
+
     /// Swipe The Hobbit, tap Finish in its tray, and answer the sheet.
     Future<void> finishHobbit(WidgetTester tester, {bool confirm = true}) async {
       await swipe(tester, 'The Hobbit');
@@ -725,7 +771,7 @@ void main() {
       expect(find.widgetWithText(BlurAnswer, 'Finish'), findsOneWidget);
       expect(find.text('Back').hitTestable(), findsOneWidget);
       // Nothing has happened yet.
-      expect(containerOf(tester).read(finishedShelfProvider), isEmpty);
+      expect(containerOf(tester).read(finishedTasksProvider), isEmpty);
       expect(repo.saved, isEmpty);
     });
 
@@ -735,19 +781,19 @@ void main() {
       await tester.tap(find.text('Back').hitTestable());
       await tester.pumpAndSettle();
       expect(find.text('Finish The Hobbit?'), findsNothing);
-      expect(containerOf(tester).read(finishedShelfProvider), isEmpty);
+      expect(containerOf(tester).read(finishedTasksProvider), isEmpty);
       expect(repo.saved, isEmpty);
       expect(store.saves, isEmpty);
       expect(shares, isEmpty);
     });
 
-    testWidgets('Finish: the task moves after the active ones, its photos are kept together, and the share is offered', (tester) async {
+    testWidgets('Finish: the task leaves the menu, its photos are kept together, and the share is offered', (tester) async {
       await open(tester);
       await finishHobbit(tester);
 
       final c = containerOf(tester);
       expect([for (final t in c.read(activeTasksProvider)) t.name], ['Guitar']);
-      expect([for (final t in c.read(finishedShelfProvider)) t.name], ['The Hobbit']);
+      expect([for (final t in c.read(finishedTasksProvider)) t.name], ['The Hobbit']);
       final task = c.read(tasksProvider).value!.firstWhere((t) => t.id == 'hobbit');
       expect(task.finishedAt, finishDay);
       expect(task.secondsByDay, Task.fromMap('hobbit', hobbitDoc()).secondsByDay, reason: 'not a second moved');
@@ -768,160 +814,376 @@ void main() {
       expect(shares.single.at, finishDay);
     });
 
-    testWidgets('the finished row: after the active tasks, its name lighter, its time lighter still, no bar', (tester) async {
-      await open(tester);
-      await finishHobbit(tester);
+    // Build 125: the menu is tasks in progress; finished tasks live in
+    // Archive, ahead of the archived.
+    group('finished tasks live in Archive', () {
+      const long = 'Reading every one of the collected letters, start to finish, twice over';
 
-      final label = find.text('The Hobbit · 7h 43m', findRichText: true);
-      expect(label, findsOneWidget);
-      expect(tester.getTopLeft(row('Guitar')).dy, lessThan(tester.getTopLeft(label).dy));
+      Map<String, Map<String, dynamic>> mixed() => {
+        'guitar': {'name': 'Guitar', 'secondsByDay': {'2026-11-29': 900}},
+        'hobbit': {...hobbitDoc(), 'finishedAt': finishDay.millisecondsSinceEpoch},
+        'atlas': {
+          'name': 'Atlas',
+          'secondsByDay': {'2026-11-30': 3600},
+          'finishedAt': finishDay.add(const Duration(days: 4)).millisecondsSinceEpoch,
+        },
+        // Finished, and put away before it was: one row, a finished one.
+        'zen': {
+          'name': 'Zen',
+          'secondsByDay': {'2026-10-02': 120},
+          'archived': true,
+          'finishedAt': finishDay.subtract(const Duration(days: 11)).millisecondsSinceEpoch,
+        },
+        'spanish': {'name': 'Spanish', 'secondsByDay': {'2026-10-01': 36000}, 'archived': true},
+        'chess': {'name': 'Chess', 'secondsByDay': {'2026-10-01': 60}, 'archived': true},
+      };
 
-      final tokens = GreyscaleTokens.of(tester.element(label));
-      // find.text(findRichText:) lands on the RichText a Text builds; the
-      // Text itself is the one just above it.
-      final text = tester.widget<Text>(find.ancestor(of: label, matching: find.byType(Text)).first);
-      expect(text.style!.color, tokens.textSecondary);
-      final span = text.textSpan! as TextSpan;
-      expect(span.text, 'The Hobbit');
-      final time = span.children!.single as TextSpan;
-      expect(time.text, ' · 7h 43m');
-      expect(time.style!.color, tokens.textTertiary);
-      expect(time.style!.fontWeight, FontWeight.w400);
-      // An active task keeps the white it had.
-      expect(
-        tester.widget<Text>(find.ancestor(of: row('Guitar'), matching: find.byType(Text)).first).style!.color,
-        tokens.textPrimary,
+      Rect panel(WidgetTester tester) => tester.getRect(
+        find.ancestor(of: find.text('Add task'), matching: find.byType(Material)).first,
       );
-    });
 
-    // Build 124: finished is a whole white ring, never a place in a band.
-    group('the finished ring', () {
-      Color barFill(GreyscaleTokens t) => Color.lerp(t.ringTrack, t.ringFillInner, 0.35)!;
+      testWidgets('the menu is the tasks in progress, exactly as it would be with the finished ones gone', (tester) async {
+        await open(tester, docs: mixed());
+        expect(row('Guitar'), findsOneWidget);
+        for (final gone in ['The Hobbit', 'Atlas', 'Zen', 'Spanish', 'Chess']) {
+          expect(row(gone), findsNothing, reason: '$gone is not in progress');
+        }
+        expect(find.byType(SondrSwipeRow), findsOneWidget);
+        expect(find.byKey(kTaskPillDoneBarKey), findsNothing);
+        expect(find.byKey(kTaskPillDoneTotalKey), findsNothing);
+        expect(find.byType(Divider), findsNothing);
+        expect(find.textContaining('7h 43m'), findsNothing);
+        final withFinished = (
+          panel: panel(tester),
+          pill: tester.getRect(pillOf('Guitar')),
+          add: tester.getRect(find.text('Add task')),
+          archive: tester.getRect(find.text('Archive').last),
+        );
 
-      /// The progress bars drawn inside [name]'s row: boxes in the bar's
-      /// own tone.
-      Iterable<ColoredBox> bars(WidgetTester tester, String name, {bool rich = false}) {
-        final label = rich ? find.text(name, findRichText: true) : row(name);
-        final pill = find.ancestor(of: label, matching: find.byType(ClipRRect)).first;
-        final tokens = GreyscaleTokens.of(tester.element(label));
-        return tester
-            .widgetList<ColoredBox>(find.descendant(of: pill, matching: find.byType(ColoredBox)))
-            .where((b) => b.color == barFill(tokens));
-      }
-
-      testWidgets('an active task fills by its place in the band, in grey, and wears no ring', (tester) async {
-        await open(tester);
-        expect(find.byKey(kTaskPillFinishedRingKey), findsNothing);
-        expect(bars(tester, 'The Hobbit'), hasLength(1), reason: '7h 43m of 20h: a grey bar');
+        // The same account with those tasks never made.
+        await tester.pumpWidget(const SizedBox());
+        await open(tester, docs: {
+          'guitar': {'name': 'Guitar', 'secondsByDay': {'2026-11-29': 900}},
+        });
+        expect(panel(tester), withFinished.panel);
+        expect(tester.getRect(pillOf('Guitar')), withFinished.pill);
+        expect(tester.getRect(find.text('Add task')), withFinished.add);
+        expect(tester.getRect(find.text('Archive').last), withFinished.archive);
       });
 
-      testWidgets('finished: the whole pill ringed in the completed white, and no bar toward 20 hours', (tester) async {
+      testWidgets('finishing moves the task into Archive straight away', (tester) async {
         await open(tester);
         await finishHobbit(tester);
+        // Still on the menu, which no longer has it.
+        expect(find.text('Add task').hitTestable(), findsOneWidget);
+        expect(row('The Hobbit'), findsNothing);
+        expect(row('Guitar'), findsOneWidget);
 
-        final ring = find.byKey(kTaskPillFinishedRingKey);
-        expect(ring, findsOneWidget);
-        final box = tester.widget<DecoratedBox>(ring);
-        final tokens = GreyscaleTokens.of(tester.element(ring));
-        expect(tokens.ringFillOuter, const Color(0xFFFAFAFA));
-        final decoration = box.decoration as BoxDecoration;
-        final border = decoration.border! as Border;
-        expect(border.top.color, tokens.ringFillOuter);
-        expect(border.isUniform, isTrue, reason: 'whole: every side, one weight');
-        expect(border.top.width, closeTo(1.5 * figmaScale(tester.element(ring)), 0.001));
-        expect(decoration.color, isNull, reason: 'white is the ring, never a fill');
-        expect(box.position, DecorationPosition.foreground);
-        // The ring is the pill's own edge.
-        final label = find.text('The Hobbit · 7h 43m', findRichText: true);
-        expect(find.ancestor(of: label, matching: ring), findsOneWidget);
-        expect(bars(tester, 'The Hobbit · 7h 43m', rich: true), isEmpty);
-        // Nobody else's pill changed.
-        expect(find.ancestor(of: row('Guitar'), matching: ring), findsNothing);
-        expect(bars(tester, 'Guitar'), hasLength(1));
+        await toArchive(tester);
+        expect(row('The Hobbit'), findsOneWidget);
+        expect(doneBarOf('The Hobbit'), findsOneWidget);
+        expect(tester.widget<Text>(totalOf('The Hobbit')).data, '7h 43m');
       });
 
-      testWidgets('picked up again: the ring goes and the grey bar is back where it was', (tester) async {
+      testWidgets('Archive: the finished first, newest finished first, then the archived as they were, and no labels', (tester) async {
+        await open(tester, docs: mixed());
+        await toArchive(tester);
+        final order = ['Atlas', 'The Hobbit', 'Zen', 'Chess', 'Spanish'];
+        for (final name in order) {
+          expect(row(name), findsOneWidget, reason: '$name, once');
+        }
+        for (var i = 1; i < order.length; i++) {
+          expect(
+            tester.getRect(pillOf(order[i - 1])).bottom,
+            lessThanOrEqualTo(tester.getRect(pillOf(order[i])).top),
+            reason: '${order[i - 1]} above ${order[i]}',
+          );
+        }
+        expect(row('Guitar'), findsNothing);
+        for (final done in ['Atlas', 'The Hobbit', 'Zen']) {
+          expect(doneBarOf(done), findsOneWidget);
+        }
+        for (final put in ['Chess', 'Spanish']) {
+          expect(doneBarOf(put), findsNothing);
+          expect(totalOf(put), findsNothing);
+        }
+        // One even list: the same gap between every two rows, and not a
+        // word to say which is which.
+        final gaps = [
+          for (var i = 1; i < order.length; i++)
+            tester.getRect(pillOf(order[i])).top - tester.getRect(pillOf(order[i - 1])).bottom,
+        ];
+        for (final g in gaps) {
+          expect(g, closeTo(gaps.first, 0.01));
+        }
+        for (final label in ['Finished', 'Archived', 'finished', 'archived']) {
+          expect(find.text(label), findsNothing);
+        }
+        expect(find.byType(Divider), findsNothing);
+      });
+
+      testWidgets('a finished row: the same pill, the whole bar in #ADADAD, the name in #0A0A0A, the total at the right in #3A3A3A', (tester) async {
+        await open(tester, docs: mixed());
+        await toArchive(tester);
+        final scale = figmaScale(tester.element(row('The Hobbit')));
+        final pill = tester.getRect(pillOf('The Hobbit'));
+        final other = tester.getRect(pillOf('Spanish'));
+
+        // The same pill as an archived one: size, left edge, radius.
+        expect(pill.width, closeTo(other.width, 0.01));
+        expect(pill.height, closeTo(other.height, 0.01));
+        expect(pill.left, closeTo(other.left, 0.01));
+        expect(pill.height, closeTo(28 * scale, 0.01));
+        expect(
+          tester.widget<ClipRRect>(pillOf('The Hobbit')).borderRadius,
+          tester.widget<ClipRRect>(pillOf('Spanish')).borderRadius,
+        );
+
+        // The bar: all of it, in the light grey, and no bar toward 20 hours.
+        final bar = doneBarOf('The Hobbit');
+        expect(tester.getRect(bar), pill, reason: 'filled to 100%');
+        expect(tester.widget<ColoredBox>(bar).color, const Color(0xFFADADAD));
+        expect(bars(tester, 'The Hobbit'), isEmpty);
+
+        // The name: the pill's own type, dark, in the pill's centre.
+        final name = nameOf(tester, 'The Hobbit');
+        final plain = nameOf(tester, 'Spanish');
+        expect(name.style!.color, const Color(0xFF0A0A0A));
+        expect(
+          (name.style!.fontSize, name.style!.fontWeight, name.style!.fontFamily),
+          (plain.style!.fontSize, plain.style!.fontWeight, plain.style!.fontFamily),
+        );
+        expect(name.textAlign, TextAlign.center);
+        final nameRect = tester.getRect(row('The Hobbit'));
+        expect(nameRect.center.dx, closeTo(pill.center.dx, 0.5));
+        expect(nameRect.center.dy, closeTo(pill.center.dy, 0.5));
+        expect(
+          nameRect.center.dy - pill.top,
+          closeTo(tester.getRect(row('Spanish')).center.dy - other.top, 0.5),
+          reason: 'on the line an archived name is on',
+        );
+
+        // The total: right-aligned inside the pill, darker grey, Metadata.
+        final total = totalOf('The Hobbit');
+        final t = tester.widget<Text>(total);
+        expect(t.data, '7h 43m');
+        expect(t.style!.color, const Color(0xFF3A3A3A));
+        expect(t.style!.fontSize, closeTo(12 * scale, 0.001));
+        expect(t.style!.fontWeight, FontWeight.w400);
+        final totalRect = tester.getRect(total);
+        expect(totalRect.right, closeTo(pill.right - 14 * scale, 0.5));
+        expect(totalRect.left, greaterThan(pill.center.dx));
+        expect(totalRect.center.dy, closeTo(pill.center.dy, 0.5));
+        expect(nameRect.right, lessThanOrEqualTo(totalRect.left));
+
+        // The colours are the app's own, not new ones.
+        final tokens = GreyscaleTokens.of(tester.element(bar));
+        expect(tokens.ringFillInner, const Color(0xFFADADAD));
+        expect(tokens.background, const Color(0xFF0A0A0A));
+        expect(tokens.ringTrack, const Color(0xFF3A3A3A));
+
+        // No outline, anywhere: 124's white ring is gone.
+        expect(find.descendant(of: find.byType(SondrSwipeRow), matching: find.byType(DecoratedBox)), findsNothing);
+        for (final box in tester.widgetList<ColoredBox>(
+          find.descendant(of: find.byType(SondrSwipeRow), matching: find.byType(ColoredBox)),
+        )) {
+          expect(box.color, isNot(const Color(0xFFFAFAFA)));
+        }
+      });
+
+      testWidgets('an archived row is what it was: its grey bar, its white name, no total, and a tap does nothing', (tester) async {
+        await open(tester, docs: mixed());
+        await toArchive(tester);
+        final tokens = GreyscaleTokens.of(tester.element(row('Spanish')));
+        expect(nameOf(tester, 'Spanish').style!.color, tokens.textPrimary);
+        expect(bars(tester, 'Spanish'), hasLength(1), reason: '10h of 20h: half a grey bar');
+        expect(
+          tester.getSize(find.byWidget(bars(tester, 'Spanish').single)).width,
+          closeTo(tester.getRect(pillOf('Spanish')).width / 2, 0.5),
+        );
+        expect(find.textContaining('10h'), findsNothing);
+        await tester.tap(row('Spanish'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('again?'), findsNothing);
+        expect(containerOf(tester).read(selectedTaskIdProvider), isNull);
+        expect(find.text('Back').hitTestable(), findsOneWidget);
+      });
+
+      testWidgets('tapping a finished task: "Pick up again?", and it is back in the Tasks menu with the bar it had', (tester) async {
         await open(tester);
         final before = tester.getSize(find.byWidget(bars(tester, 'The Hobbit').single)).width;
         await finishHobbit(tester);
-        await tester.tap(find.text('The Hobbit · 7h 43m', findRichText: true));
+        await toArchive(tester);
+
+        await tester.tap(row('The Hobbit'));
         await tester.pumpAndSettle();
+        // The sheet is still open — the tap chose nothing — and it asks.
+        expect(find.byType(TaskDropdown), findsOneWidget);
+        expect(containerOf(tester).read(selectedTaskIdProvider), isNull);
+        expect(find.text('Pick up The Hobbit again?'), findsOneWidget);
+        expect(find.text(kPickUpBody), findsOneWidget);
+
         await tester.tap(find.widgetWithText(BlurAnswer, kPickUpLabel));
         await tester.pumpAndSettle();
+        final c = containerOf(tester);
+        expect([for (final t in c.read(activeTasksProvider)) t.name], ['Guitar', 'The Hobbit']);
+        expect(c.read(finishedTasksProvider), isEmpty);
+        expect(store.drops, ['hobbit']);
 
-        expect(find.byKey(kTaskPillFinishedRingKey), findsNothing);
+        // The Tasks menu again, with the task in it as it was.
+        expect(find.text('Add task').hitTestable(), findsOneWidget);
+        expect(row('The Hobbit'), findsOneWidget);
+        expect(doneBarOf('The Hobbit'), findsNothing);
+        expect(totalOf('The Hobbit'), findsNothing);
+        final tokens = GreyscaleTokens.of(tester.element(row('The Hobbit')));
+        expect(nameOf(tester, 'The Hobbit').style!.color, tokens.textPrimary);
         final bar = bars(tester, 'The Hobbit');
         expect(bar, hasLength(1));
         expect(tester.getSize(find.byWidget(bar.single)).width, closeTo(before, 0.01));
+
+        // And not in Archive any more.
+        await toArchive(tester);
+        expect(row('The Hobbit'), findsNothing);
+        expect(find.text('No archived tasks.'), findsOneWidget);
       });
 
-      testWidgets('a task from before the field existed is not finished: bar, no ring', (tester) async {
+      testWidgets('Back on "Pick up again?" leaves it finished, and in Archive', (tester) async {
+        await open(tester);
+        await finishHobbit(tester);
+        await toArchive(tester);
+        await tester.tap(row('The Hobbit'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Back').hitTestable().first);
+        await tester.pumpAndSettle();
+        expect(find.text('Pick up The Hobbit again?'), findsNothing);
+        expect([for (final t in containerOf(tester).read(finishedTasksProvider)) t.name], ['The Hobbit']);
+        expect(store.drops, isEmpty);
+        expect(doneBarOf('The Hobbit'), findsOneWidget);
+      });
+
+      testWidgets('finished and archived both: one row, a finished one; picked up, it is in the menu and not put away', (tester) async {
+        await open(tester, docs: mixed());
+        await toArchive(tester);
+        expect(row('Zen'), findsOneWidget);
+        expect(doneBarOf('Zen'), findsOneWidget);
+        await tester.tap(row('Zen'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(BlurAnswer, kPickUpLabel));
+        await tester.pumpAndSettle();
+        final zen = containerOf(tester).read(tasksProvider).value!.firstWhere((t) => t.id == 'zen');
+        expect(zen.finished, isFalse);
+        expect(zen.archived, isFalse);
+        expect(zen.totalSeconds, 120, reason: 'not a second moved');
+        expect(row('Zen'), findsOneWidget);
+        expect(find.text('Add task').hitTestable(), findsOneWidget);
+      });
+
+      testWidgets('the trays in Archive: a finished row offers Delete alone', (tester) async {
+        await open(tester, docs: mixed());
+        await toArchive(tester);
+        await swipe(tester, 'The Hobbit');
+        expect(tray('Delete'), findsOneWidget);
+        expect(tray('Unarchive'), findsNothing);
+        expect(tray('Archive'), findsNothing);
+        expect(tray(kFinishLabel), findsNothing);
+        expect(tray('Rename'), findsNothing);
+      });
+
+      testWidgets('…and an archived row offers what it did: Unarchive and Delete', (tester) async {
+        await open(tester, docs: mixed());
+        await toArchive(tester);
+        await swipe(tester, 'Spanish');
+        expect(tray('Unarchive'), findsOneWidget);
+        expect(tray('Delete'), findsOneWidget);
+        expect(tray(kFinishLabel), findsNothing);
+        expect(tray('Rename'), findsNothing);
+      });
+
+      testWidgets('a task from before the field existed is in the menu with its bar, and nowhere in Archive', (tester) async {
         await open(tester, docs: {
           'old': {'name': 'Old', 'secondsByDay': {'2026-01-02': 7200}},
         });
-        expect(find.byKey(kTaskPillFinishedRingKey), findsNothing);
         expect(bars(tester, 'Old'), hasLength(1));
+        expect(find.byKey(kTaskPillDoneBarKey), findsNothing);
+        await toArchive(tester);
+        expect(row('Old'), findsNothing);
+        expect(find.text('No archived tasks.'), findsOneWidget);
       });
 
-      for (final ts in [0.824, 1.0, 1.235]) {
-        testWidgets('at text size $ts: the ring is the pill, to the point, and the row sits where it sat', (tester) async {
-          await open(tester, textScale: ts);
-          await finishHobbit(tester);
-          final ring = find.byKey(kTaskPillFinishedRingKey);
-          final label = find.text('The Hobbit · 7h 43m', findRichText: true);
-          final pill = find.ancestor(of: label, matching: find.byType(ClipRRect)).first;
-          expect(tester.getRect(ring), tester.getRect(pill));
-          // The same pill as the active one above it: same width, same
-          // height, same left edge.
-          final active = find.ancestor(of: row('Guitar'), matching: find.byType(ClipRRect)).first;
-          expect(tester.getSize(pill), tester.getSize(active));
-          expect(tester.getTopLeft(pill).dx, tester.getTopLeft(active).dx);
-          expect(tester.takeException(), isNull);
-        });
+      for (final (phone, size) in [
+        ('SE 1st gen', const Size(320, 568)),
+        ('13 Pro', const Size(390, 844)),
+      ]) {
+        for (final ts in [0.824, 1.0, 1.235]) {
+          testWidgets('$phone at text size $ts: the finished rows fit their pills, a long name stops short of its total', (tester) async {
+            await open(
+              tester,
+              textScale: ts,
+              phone: size,
+              docs: {
+                ...mixed(),
+                'long': {
+                  'name': long,
+                  'secondsByDay': {'2026-11-01': 359940},
+                  'finishedAt': finishDay.add(const Duration(days: 9)).millisecondsSinceEpoch,
+                },
+              },
+            );
+            await toArchive(tester);
+            expect(tester.takeException(), isNull);
+            final scale = figmaScale(tester.element(row(long)));
+            final archivedPill = tester.getRect(pillOf('Spanish'));
+            final oneLine = tester.getRect(row('Spanish')).height;
+
+            for (final name in [long, 'The Hobbit']) {
+              final pill = tester.getRect(pillOf(name));
+              final text = tester.getRect(row(name));
+              final total = tester.getRect(totalOf(name));
+              // The same pill as an archived row's.
+              expect(pill.width, closeTo(archivedPill.width, 0.01), reason: name);
+              expect(pill.height, closeTo(archivedPill.height, 0.01), reason: name);
+              expect(pill.left, closeTo(archivedPill.left, 0.01), reason: name);
+              expect(tester.getRect(doneBarOf(name)), pill, reason: name);
+              // The name: one line, in the middle, inside the pill, and
+              // never under the total.
+              expect(text.height, closeTo(oneLine, 0.5), reason: '$name: one line');
+              expect(text.center.dx, closeTo(pill.center.dx, 0.5), reason: '$name: centred');
+              expect(text.left, greaterThanOrEqualTo(pill.left + 14 * scale - 0.5), reason: name);
+              expect(text.right, lessThanOrEqualTo(total.left - 8 * scale + 0.5), reason: '$name: clear of its total');
+              expect(text.top, greaterThanOrEqualTo(pill.top - 0.5), reason: name);
+              expect(text.bottom, lessThanOrEqualTo(pill.bottom + 0.5), reason: name);
+              // The total: whole, inside the pill, at its right end.
+              expect(total.right, closeTo(pill.right - 14 * scale, 0.5), reason: name);
+              expect(total.top, greaterThanOrEqualTo(pill.top - 0.5), reason: name);
+              expect(total.bottom, lessThanOrEqualTo(pill.bottom + 0.5), reason: name);
+            }
+            // 99h 59m: the total is drawn whole, and the long name is cut.
+            expect(tester.widget<Text>(totalOf(long)).data, '99h 59m');
+            final painted = tester.renderObject<RenderParagraph>(row(long));
+            expect(painted.didExceedMaxLines, isTrue, reason: 'cut with an ellipsis, on one line');
+            expect(tester.getRect(find.text('Back').hitTestable()).bottom, lessThanOrEqualTo(size.height));
+            expect(tester.takeException(), isNull);
+          });
+        }
       }
-    });
 
-    testWidgets('a finished task cannot be started: tapping it offers to pick it up again', (tester) async {
-      await open(tester);
-      await finishHobbit(tester);
+      test('dark on #ADADAD reads: the name and the total both clear 4.5:1', () {
+        double channel(double c) =>
+            c <= 0.03928 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+        double luminance(Color c) => 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
+        double contrast(Color a, Color b) {
+          final la = luminance(a), lb = luminance(b);
+          return (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05);
+        }
 
-      await tester.tap(find.text('The Hobbit · 7h 43m', findRichText: true));
-      await tester.pumpAndSettle();
-      // The list is still open — the tap chose nothing — and it asks.
-      expect(find.byType(TaskDropdown), findsOneWidget);
-      expect(containerOf(tester).read(selectedTaskIdProvider), isNull);
-      expect(find.text('Pick up The Hobbit again?'), findsOneWidget);
-      expect(find.text(kPickUpBody), findsOneWidget);
-
-      await tester.tap(find.widgetWithText(BlurAnswer, kPickUpLabel));
-      await tester.pumpAndSettle();
-      final c = containerOf(tester);
-      expect([for (final t in c.read(activeTasksProvider)) t.name], ['Guitar', 'The Hobbit']);
-      expect(c.read(finishedShelfProvider), isEmpty);
-      expect(store.drops, ['hobbit']);
-      // Back among the active ones, as it was: white, no time after it.
-      expect(find.text('The Hobbit · 7h 43m', findRichText: true), findsNothing);
-      expect(row('The Hobbit'), findsOneWidget);
-    });
-
-    testWidgets('Back on "Pick up again?" leaves it finished', (tester) async {
-      await open(tester);
-      await finishHobbit(tester);
-      await tester.tap(find.text('The Hobbit · 7h 43m', findRichText: true));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Back').hitTestable());
-      await tester.pumpAndSettle();
-      expect([for (final t in containerOf(tester).read(finishedShelfProvider)) t.name], ['The Hobbit']);
-      expect(store.drops, isEmpty);
-    });
-
-    testWidgets('a finished row offers Archive, and neither Rename nor Finish', (tester) async {
-      await open(tester);
-      await finishHobbit(tester);
-      await swipe(tester, 'The Hobbit · 7h 43m');
-      expect(tray('Archive'), findsOneWidget);
-      expect(tray(kFinishLabel), findsNothing);
-      expect(tray('Rename'), findsNothing);
+        const bar = Color(0xFFADADAD);
+        final name = contrast(const Color(0xFF0A0A0A), bar);
+        final total = contrast(const Color(0xFF3A3A3A), bar);
+        // ignore: avoid_print
+        print('C125 name #0A0A0A on #ADADAD ${name.toStringAsFixed(2)}:1 · total #3A3A3A on #ADADAD ${total.toStringAsFixed(2)}:1');
+        expect(name, greaterThan(7), reason: 'the name: AAA for body text');
+        expect(total, greaterThan(4.5), reason: 'the total at 12pt: AA for body text');
+      });
     });
 
     testWidgets('finishing the chosen task lets go of it', (tester) async {
@@ -948,7 +1210,7 @@ void main() {
       await finishHobbit(tester);
       expect(store.saves.length, 1, reason: 'the numbers are refreshed');
       expect(shares, isEmpty, reason: 'one post, not a second');
-      expect([for (final t in containerOf(tester).read(finishedShelfProvider)) t.name], ['The Hobbit']);
+      expect([for (final t in containerOf(tester).read(finishedTasksProvider)) t.name], ['The Hobbit']);
     });
 
     testWidgets('a task with no photos still finishes, and is still offered to share', (tester) async {
@@ -963,14 +1225,14 @@ void main() {
     testWidgets('the record cannot be written (offline): the task is finished all the same', (tester) async {
       await open(tester, finishedStore: _Store()..failSave = true);
       await finishHobbit(tester);
-      expect([for (final t in containerOf(tester).read(finishedShelfProvider)) t.name], ['The Hobbit']);
+      expect([for (final t in containerOf(tester).read(finishedTasksProvider)) t.name], ['The Hobbit']);
       expect(tester.takeException(), isNull);
     });
 
     testWidgets('no photo store at all (the local backend): finished, and nothing else asked of it', (tester) async {
       await open(tester, noStore: true);
       await finishHobbit(tester);
-      expect([for (final t in containerOf(tester).read(finishedShelfProvider)) t.name], ['The Hobbit']);
+      expect([for (final t in containerOf(tester).read(finishedTasksProvider)) t.name], ['The Hobbit']);
       expect(shares, isEmpty);
     });
 
@@ -984,12 +1246,14 @@ void main() {
       expect(find.text('It moves to Finished, with its photos kept together.'), findsOneWidget);
       await tester.tap(find.widgetWithText(BlurAnswer, kFinishLabel));
       await tester.pumpAndSettle();
-      expect(find.text('Knitting · 0m', findRichText: true), findsOneWidget);
+      expect(row('Knitting'), findsNothing);
+      await toArchive(tester);
+      expect(tester.widget<Text>(totalOf('Knitting')).data, '0m');
       expect(store.saves.single.stats, const FinishedStats(totalSeconds: 0, days: 0, sessions: 0, photos: 0));
     });
 
     for (final ts in [0.824, 1.0, 1.235]) {
-      testWidgets('at text size $ts: the sheet reads top to bottom, and the finished row fits its pill', (tester) async {
+      testWidgets('at text size $ts: the sheet reads top to bottom, and so does the one that picks it up', (tester) async {
         await open(tester, textScale: ts);
         await finishHobbit(tester, confirm: false);
 
@@ -1011,19 +1275,11 @@ void main() {
 
         await tester.tap(find.widgetWithText(BlurAnswer, kFinishLabel));
         await tester.pumpAndSettle();
-        final label = find.text('The Hobbit · 7h 43m', findRichText: true);
-        final pill = tester.getRect(find.ancestor(of: label, matching: find.byType(SondrSwipeRow)));
-        final text = tester.getRect(label);
-        expect(text.left, greaterThanOrEqualTo(pill.left));
-        expect(text.right, lessThanOrEqualTo(pill.right));
-        expect(text.top, greaterThanOrEqualTo(pill.top - 0.5));
-        expect(text.bottom, lessThanOrEqualTo(pill.bottom + 0.5));
-        // One line: as tall as an active row's name, whatever the size.
-        expect(text.height, moreOrLessEquals(tester.getRect(row('Guitar')).height, epsilon: 0.5));
+        await toArchive(tester);
         expect(tester.takeException(), isNull);
 
         // And the question it answers to, at this size.
-        await tester.tap(label);
+        await tester.tap(row('The Hobbit'));
         await tester.pumpAndSettle();
         final ask = tester.getRect(find.text('Pick up The Hobbit again?'));
         final why = tester.getRect(find.text(kPickUpBody));
@@ -1037,13 +1293,26 @@ void main() {
   });
 
   group('the task pickers', () {
-    Future<void> openPicker(WidgetTester tester, {double textScale = 1.0}) async {
+    Future<void> openPicker(WidgetTester tester, {double textScale = 1.0, bool calendar = false}) async {
       tester.view.physicalSize = const Size(390 * 3, 844 * 3);
       tester.view.devicePixelRatio = 3.0;
       addTearDown(tester.view.reset);
       final repo = _Repo({
         'guitar': {'name': 'Guitar', 'secondsByDay': {'2026-11-29': 900}},
         'hobbit': {...hobbitDoc(), 'finishedAt': finishDay.millisecondsSinceEpoch},
+        // Finished after The Hobbit: ahead of it, whatever its name.
+        'yoga': {
+          'name': 'Yoga',
+          'secondsByDay': {'2026-11-30': 3660},
+          'finishedAt': finishDay.add(const Duration(days: 4)).millisecondsSinceEpoch,
+        },
+        // Finished and archived both: once, with the finished.
+        'zen': {
+          'name': 'Zen',
+          'secondsByDay': {'2026-10-02': 120},
+          'archived': true,
+          'finishedAt': finishDay.subtract(const Duration(days: 11)).millisecondsSinceEpoch,
+        },
         'spanish': {'name': 'Spanish', 'secondsByDay': {'2026-10-01': 60}, 'archived': true},
       });
       await tester.pumpWidget(
@@ -1060,13 +1329,15 @@ void main() {
                 ref.watch(tasksProvider);
                 return Scaffold(
                   body: TextButton(
-                    onPressed: () => showTaskChoiceSheet(
-                      context,
-                      ref,
-                      title: 'Choose a task',
-                      current: null,
-                      onChanged: (_) {},
-                    ),
+                    onPressed: () => calendar
+                        ? showCalendarFilterSheet(context, ref, current: null, onChanged: (_) {})
+                        : showTaskChoiceSheet(
+                            context,
+                            ref,
+                            title: 'Choose a task',
+                            current: null,
+                            onChanged: (_) {},
+                          ),
                     child: const Text('open'),
                   ),
                 );
@@ -1080,26 +1351,40 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    for (final ts in [0.824, 1.0, 1.235]) {
-      testWidgets('at text size $ts: active, then finished with its time, then archived', (tester) async {
-        await openPicker(tester, textScale: ts);
-        final guitar = find.text('Guitar');
-        final hobbit = find.text('The Hobbit · 7h 43m', findRichText: true);
-        final spanish = find.text('Spanish');
-        expect(hobbit, findsOneWidget);
-        expect(tester.getRect(guitar).bottom, lessThanOrEqualTo(tester.getRect(hobbit).top));
-        expect(tester.getRect(hobbit).bottom, lessThanOrEqualTo(tester.getRect(spanish).top));
+    // Profile's "All tasks" control and the calendar's Tasks tab: the one
+    // order, and the one set of tones.
+    for (final (control, calendar) in [('Profile\'s "All tasks"', false), ('the calendar\'s Tasks tab', true)]) {
+      for (final ts in [0.824, 1.0, 1.235]) {
+        testWidgets('$control at text size $ts: active, then finished newest first, then archived', (tester) async {
+          await openPicker(tester, textScale: ts, calendar: calendar);
+          final guitar = find.text('Guitar');
+          final yoga = find.text('Yoga · 1h 1m', findRichText: true);
+          final hobbit = find.text('The Hobbit · 7h 43m', findRichText: true);
+          final zen = find.text('Zen · 2m', findRichText: true);
+          final spanish = find.text('Spanish');
+          final order = [guitar, yoga, hobbit, zen, spanish];
+          for (final f in order) {
+            expect(f, findsOneWidget);
+          }
+          for (var i = 1; i < order.length; i++) {
+            expect(tester.getRect(order[i - 1]).bottom, lessThanOrEqualTo(tester.getRect(order[i]).top));
+          }
+          // Zen is archived too, and is not listed a second time.
+          expect(find.text('Zen'), findsNothing);
 
-        final tokens = GreyscaleTokens.of(tester.element(hobbit));
-        expect(tester.widget<Text>(guitar).style!.color, tokens.textPrimary);
-        final text = tester.widget<Text>(find.ancestor(of: hobbit, matching: find.byType(Text)).first);
-        expect(text.style!.color, tokens.textSecondary);
-        final time = (text.textSpan! as TextSpan).children!.single as TextSpan;
-        expect(time.style!.color, tokens.textTertiary);
-        expect(tester.widget<Text>(spanish).style!.color, tokens.textTertiary);
-        expect(tester.getRect(hobbit).right, lessThanOrEqualTo(390));
-        expect(tester.takeException(), isNull);
-      });
+          final tokens = GreyscaleTokens.of(tester.element(hobbit));
+          expect(tester.widget<Text>(guitar).style!.color, tokens.textPrimary);
+          for (final done in [yoga, hobbit, zen]) {
+            final text = tester.widget<Text>(find.ancestor(of: done, matching: find.byType(Text)).first);
+            expect(text.style!.color, tokens.textSecondary);
+            final time = (text.textSpan! as TextSpan).children!.single as TextSpan;
+            expect(time.style!.color, tokens.textTertiary);
+            expect(tester.getRect(done).right, lessThanOrEqualTo(390));
+          }
+          expect(tester.widget<Text>(spanish).style!.color, tokens.textTertiary);
+          expect(tester.takeException(), isNull);
+        });
+      }
     }
   });
 

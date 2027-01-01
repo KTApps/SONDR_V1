@@ -201,7 +201,7 @@ Future<void> showCalendarFilterSheet(
   required ValueChanged<CalendarFilter?> onChanged,
 }) {
   final active = ref.read(activeTasksProvider);
-  final finished = ref.read(finishedShelfProvider);
+  final finished = ref.read(finishedTasksProvider);
   final archived = ref.read(archivedTasksProvider);
   final habits = ref.read(habitsProvider).value?.liveList ?? const [];
 
@@ -229,7 +229,8 @@ Future<void> showCalendarFilterSheet(
     final items = tab == CalendarFilterKind.task
         ? [
             for (final t in active) item(CalendarFilter.task(t.id), t.name),
-            // Finished: after the active ones, lighter, with their time.
+            // Finished: after the active ones, newest finished first,
+            // lighter, with their time.
             for (final t in finished)
               item(
                 CalendarFilter.task(t.id),
@@ -357,8 +358,9 @@ class FilterPickerBody extends StatelessWidget {
   }
 }
 
-/// A picker of tasks alone — "Choose a task" on "Your work": active tasks,
-/// then archived in grey, the current one bold. Tapping one applies it and
+/// A picker of tasks alone — Profile's "All tasks": active tasks, then the
+/// finished (newest first, lighter, with their time), then archived in
+/// grey, the current one bold. Tapping one applies it and
 /// closes; tapping the current one clears it and closes. [onChanged] hears
 /// the task's id, null for none.
 Future<void> showTaskChoiceSheet(
@@ -369,7 +371,7 @@ Future<void> showTaskChoiceSheet(
   required ValueChanged<String?> onChanged,
 }) {
   final active = ref.read(activeTasksProvider);
-  final finished = ref.read(finishedShelfProvider);
+  final finished = ref.read(finishedTasksProvider);
   final archived = ref.read(archivedTasksProvider);
   return showBlurSheet(context, (handle) {
     BlurItem item(Task t, {bool quiet = false, bool done = false}) {

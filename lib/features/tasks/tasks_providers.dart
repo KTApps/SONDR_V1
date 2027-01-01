@@ -317,27 +317,20 @@ final activeTasksProvider = Provider<List<Task>>((ref) {
   ]);
 });
 
-/// Finished and not put away: listed after the active tasks wherever tasks
-/// are listed, and never offered to start. A task both finished and
-/// archived is with the archived ones.
-final finishedShelfProvider = Provider<List<Task>>((ref) {
-  return _byName([
-    for (final t in ref.watch(tasksProvider).value ?? const <Task>[])
-      if (t.finished && !t.archived) t,
-  ]);
-});
-
 /// Alphabetical, so a list someone scans for a name is where the name
 /// would be. Creation order only ever matched that by accident, and the
 /// accident ran out at the fourth task.
 List<Task> _byName(List<Task> tasks) =>
     tasks..sort((a, b) => compareTaskNames(a.name, b.name));
 
-/// The put-away tasks, for the archived view behind the dropdown's "Archived".
+/// The put-away tasks, for the Archive view behind the dropdown's
+/// "Archive", where they follow the finished ones (`finishedTasksProvider`
+/// in finished.dart). A task both finished and archived is a finished
+/// one, listed once, with them.
 final archivedTasksProvider = Provider<List<Task>>((ref) {
   return _byName([
     for (final t in ref.watch(tasksProvider).value ?? const <Task>[])
-      if (t.archived) t,
+      if (t.archived && !t.finished) t,
   ]);
 });
 

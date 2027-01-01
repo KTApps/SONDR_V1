@@ -188,6 +188,11 @@ Future<bool> askToPickUpTask(
     confirmLabel: kPickUpLabel,
   );
   if (!ok) return false;
+  // Picked up is back in the Tasks menu: a finished task that had also
+  // been archived is brought out of the archive with it.
+  if (task.archived) {
+    await container.read(tasksProvider.notifier).setArchived(task.id, false);
+  }
   await container.read(tasksProvider.notifier).pickUpTask(task.id);
   try {
     await container.read(finishedStoreProvider)?.drop(task.id);

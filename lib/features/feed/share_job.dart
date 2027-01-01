@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_foundation/shared_preferences_foundation.dart';
 
+import '../../core/utils/duration_format.dart';
 import '../photos/models/photo.dart';
 import '../timer/session_store.dart' show kSessionAppGroup;
 import 'band_story.dart' show SegmentUnit;
@@ -174,7 +175,26 @@ class ShareJob {
     this.bandSeconds,
     this.lastError,
     this.discarded = false,
+    this.finishedSeconds,
+    this.days,
+    this.sessionCount,
+    this.photoCount,
   });
+
+  /// A task finished, shared: the task's whole time, which its ring says.
+  /// Null on every other job. Such a job is a milestone's in every step —
+  /// a collage, a cover, a thumbnail, its record under (task, 0 hours) —
+  /// and differs only in the post it writes and the words on its cover.
+  final int? finishedSeconds;
+
+  bool get isFinished => finishedSeconds != null;
+
+  /// The line under the post's title: how long the task had been going,
+  /// in how many sessions, and (finished only) with how many photos. Null
+  /// on a session, and on a job from before build 123.
+  final int? days;
+  final int? sessionCount;
+  final int? photoCount;
 
   final String postId;
 
@@ -298,6 +318,10 @@ class ShareJob {
     audience: audience ?? this.audience,
     coverLocalPath: coverLocalPath ?? this.coverLocalPath,
     thumbLocalPath: thumbLocalPath ?? this.thumbLocalPath,
+    finishedSeconds: finishedSeconds,
+    days: days,
+    sessionCount: sessionCount,
+    photoCount: photoCount,
     coverUrl: coverUrl ?? this.coverUrl,
     coverStoragePath: coverStoragePath ?? this.coverStoragePath,
     thumbUrl: thumbUrl ?? this.thumbUrl,
@@ -346,6 +370,10 @@ class ShareJob {
     'bandSeconds': ?bandSeconds,
     'lastError': ?lastError,
     if (discarded) 'discarded': true,
+    'finishedSeconds': ?finishedSeconds,
+    'days': ?days,
+    'sessionCount': ?sessionCount,
+    'photoCount': ?photoCount,
   };
 
   factory ShareJob.fromJson(Map<String, dynamic> m) => ShareJob(
@@ -383,6 +411,10 @@ class ShareJob {
     bandSeconds: (m['bandSeconds'] as num?)?.toInt(),
     lastError: m['lastError'] as String?,
     discarded: m['discarded'] == true,
+    finishedSeconds: (m['finishedSeconds'] as num?)?.toInt(),
+    days: (m['days'] as num?)?.toInt(),
+    sessionCount: (m['sessionCount'] as num?)?.toInt(),
+    photoCount: (m['photoCount'] as num?)?.toInt(),
   );
 
   /// Whether the job still needs a file on the phone that is not there.
@@ -418,7 +450,7 @@ class ShareJob {
   Map<String, dynamic> document(String uid, PostAuthor author, List<String> audience) => {
     'authorUid': uid,
     'author': author.toMap(),
-    'type': type.name,
+    'type': isFinished ? PostType.finished.name : type.name,
     'createdAt': createdAtMs,
     'caption': caption,
     'photos': [
@@ -434,9 +466,21 @@ class ShareJob {
     'likeCount': 0,
     'commentCount': 0,
     'taskName': taskName,
-    if (isMilestone) ...{
+    if (isFinished) ...{
+      'totalSeconds': finishedSeconds,
+      // What a build before 123 reads: it takes a type it does not know
+      // for a session log, and says this many seconds of this task.
+      'sessionSeconds': finishedSeconds,
+      'days': ?days,
+      'sessionCount': ?sessionCount,
+      'photoCount': ?photoCount,
+      if (coverUrl != null) ...{'coverUrl': coverUrl, 'coverStoragePath': coverStoragePath},
+      if (thumbUrl != null) ...{'thumbUrl': thumbUrl, 'thumbStoragePath': thumbStoragePath},
+    } else if (isMilestone) ...{
       'milestoneHours': milestoneHours,
       'totalHours': totalHours ?? 0,
+      'days': ?days,
+      'sessionCount': ?sessionCount,
       if (segments.isNotEmpty && unit != null) ...{
         'sessions': [for (final s in segments) s.toMap()],
         'unit': unit!.name,
@@ -1395,6 +1439,9 @@ class ShareJobRunner {
         final cover = await renderMilestoneCover(
           photos: images,
           milestoneHours: job.milestoneHours!,
+          figure: job.isFinished
+              ? DurationFormat.hm(Duration(seconds: job.finishedSeconds!))
+              : null,
           styles: coverStyles ?? const CoverTextStyles(figure: null, unit: null),
           framings: framings,
           encoder: encoder,

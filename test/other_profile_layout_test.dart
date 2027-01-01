@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sondr/core/backend.dart';
 import 'package:sondr/core/theme/app_theme.dart';
-import 'package:sondr/core/theme/spacing.dart';
 import 'package:sondr/core/utils/figma_scale.dart';
 import 'package:sondr/features/auth/models/profile.dart';
 import 'package:sondr/features/auth/profile_repository.dart';
@@ -11,7 +10,11 @@ import 'package:sondr/features/feed/models/post.dart';
 import 'package:sondr/features/feed/posts_repository.dart';
 import 'package:sondr/features/friends/friends_repository.dart';
 import 'package:sondr/features/friends/models/block.dart';
+import 'package:sondr/features/feed/single_post_screen.dart';
 import 'package:sondr/features/friends/models/friendship.dart';
+import 'package:sondr/features/history/calendar_filter.dart';
+import 'package:sondr/features/photos/your_work_screen.dart';
+import 'package:sondr/features/profile/friends_line.dart';
 import 'package:sondr/features/photos/collages_repository.dart';
 import 'package:sondr/features/photos/models/collage.dart';
 import 'package:sondr/features/photos/models/photo.dart';
@@ -143,41 +146,6 @@ void expectNoOverflow(WidgetTester tester) {
 }
 
 void main() {
-  group('page titles', () {
-    testWidgets('their posts grid names nothing, and nothing moves', (
-      tester,
-    ) async {
-      _asThirteenPro(tester);
-      final before = photoImageProviderFactory;
-      photoImageProviderFactory = (_) => MemoryImage(tinyPng);
-      addTearDown(() => photoImageProviderFactory = before);
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            currentUidProvider.overrideWithValue(me),
-            profilePostsProvider.overrideWith(
-              (ref, uid) async => [_milestone(0)],
-            ),
-          ],
-          child: MaterialApp(
-            theme: AppTheme.dark(),
-            home: const PostsGridScreen(
-              uid: them,
-              handle: 'cass',
-              title: 'Posts',
-              milestonesOnly: false,
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('cass’s posts'), findsNothing);
-      // Measured with the title still there, on a 13 Pro.
-      expect(tester.getRect(find.byType(GridView)).top, closeTo(118.55, 0.5));
-    });
-  });
-
-
   Future<void> pumpTheirs(
     WidgetTester tester, {
     bool friends = true,
@@ -188,6 +156,8 @@ void main() {
     List<String> friendUids = const ['a', 'b'],
     List<Block> blocks = const [],
     double textScale = 1.0,
+    DateTime? since,
+    Size screen = const Size(w13, h13),
     PublicProfile? published = const PublicProfile(
       uid: them,
       handle: 'cass',
@@ -199,6 +169,11 @@ void main() {
     // cannot change how many overrides it has.
     await tester.pumpWidget(const SizedBox.shrink());
     _asThirteenPro(tester);
+    if (screen.width != w13) {
+      // An SE: no notch, no home bar.
+      tester.view.physicalSize = screen * 3;
+      tester.view.padding = const FakeViewPadding(top: 20 * 3);
+    }
     final before = photoImageProviderFactory;
     photoImageProviderFactory = (_) => MemoryImage(tinyPng);
     addTearDown(() => photoImageProviderFactory = before);
@@ -221,6 +196,7 @@ void main() {
           publicProfileProvider.overrideWith((ref, uid) async => published),
           profilePostsProvider.overrideWith((ref, uid) async => posts),
           friendUidsProvider.overrideWith((ref, uid) async => friendUids),
+          friendSinceReaderProvider.overrideWithValue((uid) async => since),
           if (actions != null) profileActionsProvider.overrideWithValue(actions),
         ],
         child: MaterialApp(
@@ -302,46 +278,57 @@ void main() {
   }
 
   group('the first screen', () {
-    testWidgets('ends on the line the personal Profile ends on', (
+    testWidgets('the hero stands where my own Profile\'s does', (
       tester,
     ) async {
       await pumpMine(tester);
-      // The personal Profile's last element: the ring label, pinned to
-      // Home's "View your progress" line.
-      final mine = tester.getRect(find.text('Task 0')).bottom;
+      final mineRing = tester.getRect(find.byType(ProgressRing).first);
+      final mineName = tester.getRect(find.text('tanaka'));
+      final mineLine = tester.getRect(find.textContaining('to your next milestone'));
 
-      await pumpTheirs(
-        tester,
-        posts: [_milestone(0), _milestone(1), _session(0)],
-      );
-      // Within a point: the strip tile is that much taller than the ring
-      // row it stands in for, and that point is taken from the clearance
-      // below rather than from anything above.
-      final theirs = tester.getRect(find.byType(ProfileStripTile).last).bottom;
-      expect(theirs, closeTo(mine, 1.2));
+      await pumpTheirs(tester, posts: [_milestone(0), _session(0)]);
+      final ring = tester.getRect(find.byType(ProgressRing).first);
+      final name = tester.getRect(find.text('cass'));
+      final line = tester.getRect(find.text('Friends'));
+      expect(ring.top, closeTo(mineRing.top, 0.5));
+      expect(ring.size, mineRing.size);
+      expect(name.top, closeTo(mineName.top, 0.5));
+      // "Friends" stands on the line my milestone countdown does.
+      expect(line.top, closeTo(mineLine.top, 0.5));
     });
 
-    testWidgets('all three sections are visible before the fold', (
+    testWidgets('a friend: the figures, the rule, a month\'s line and its first row are on the first screen', (
       tester,
     ) async {
       await pumpTheirs(
         tester,
+        since: DateTime(2026, 11, 9),
         posts: [_milestone(0), _milestone(1), _session(0)],
       );
-      for (final label in ['Friends', 'Milestones', 'Posts']) {
-        final heading = find.widgetWithText(ProfileHeading, label);
-        expect(heading, findsOneWidget, reason: label);
-        expect(
-          tester.getRect(heading).bottom,
-          lessThan(fold13),
-          reason: '$label is past the fold',
-        );
-      }
-      // And the strips they introduce.
-      expect(
-        tester.getRect(find.byType(ProfileStripTile).last).bottom,
-        lessThan(fold13),
-      );
+      // No More, no friends line, no filter: it is somebody else's page.
+      expect(find.text('More'), findsNothing);
+      expect(find.byKey(kFriendsLineKey), findsNothing);
+      expect(find.byKey(kCalendarControlKey), findsNothing);
+      expect(find.byType(ProfileHeading), findsNothing);
+      // The design's own numbers, on its canvas (390 wide, 47 of inset).
+      final since = tester.getRect(find.text('Friends since November'));
+      expect(tester.getRect(find.text('cass')).top, closeTo(235, 4));
+      expect(since.top, closeTo(262, 5));
+      expect(tester.widget<Text>(find.text('Friends since November')).style!.fontSize, closeTo(13, 0.2));
+      final figures = tester.getRect(find.byType(ProfileStat).first);
+      expect(figures.top, closeTo(293, 8));
+      final month = tester.getRect(find.text('October 2026'));
+      expect(month.top, closeTo(374, 10));
+      expect(month.left, closeTo(24, 0.5));
+      final first = tester.getRect(find.byType(WorkMomentTile).first);
+      expect(first.top, closeTo(402, 12));
+      expect(first.bottom, lessThan(fold13));
+      // hours · milestones · finished, left to right.
+      final xs = [
+        for (final l in ['hours', 'milestones', 'finished'])
+          tester.getCenter(find.descendant(of: find.byType(ProfileStat), matching: find.text(l))).dx,
+      ];
+      expect(xs, [...xs]..sort());
       expectNoOverflow(tester);
     });
 
@@ -479,7 +466,7 @@ void main() {
       final emblem = tester.getRect(find.byType(ProgressRing));
       expect(
         handle.top - emblem.bottom,
-        closeTo(kProfileHeroGap * scale, 0.5),
+        closeTo(kProfileHeroGapMin * scale, 0.5),
         reason: 'the hero is fixed, not stretched',
       );
       // The invitation, and then nothing until the fold: the slack is at
@@ -640,8 +627,8 @@ void main() {
     });
   });
 
-  group('the Posts grid', () {
-    testWidgets('four across, filling the gutter exactly', (tester) async {
+  group('their shared work', () {
+    testWidgets('three across, 3:4, 8 apart, gutter to gutter — the grid of my own Profile', (tester) async {
       await pumpTheirs(
         tester,
         posts: [
@@ -650,108 +637,143 @@ void main() {
           for (var i = 2; i < 6; i++) _session(i),
         ],
       );
-      final scale = figmaScale(
-        tester.element(find.byType(OtherProfileScreen)),
-      );
-      // Two tiles in the Milestones strip, then the grid's six: one row
-      // of four and one of two.
-      final tiles = find.byType(ProfileStripTile);
-      expect(tiles, findsNWidgets(8));
-      final r0 = [for (var i = 2; i < 6; i++) tester.getRect(tiles.at(i))];
-      final r1 = [for (var i = 6; i < 8; i++) tester.getRect(tiles.at(i))];
+      final scale = figmaScale(tester.element(find.byType(OtherProfileScreen)));
+      // October: two milestones, newest first. September: four photos.
+      final a = tester.getRect(find.byKey(const ValueKey('friend-tile-m1-0')));
+      final b = tester.getRect(find.byKey(const ValueKey('friend-tile-m0-1')));
+      expect(a.left, closeTo(kProfileGutter * scale, 0.5));
+      expect(b.left - a.right, closeTo(8, 0.5));
+      expect(a.width / a.height, closeTo(3 / 4, 0.001));
+      expect(b.size.width, closeTo(a.size.width, 0.01));
+      // A short row is not stretched to fill.
+      expect(b.right, lessThan(w13 - kProfileGutter * scale - a.width));
 
-      // The row starts on the gutter and ends on it — no bleed.
-      final width = tester.getSize(find.byType(OtherProfileScreen)).width;
-      expect(r0.first.left, closeTo(kProfileGutter * scale, 0.5));
-      expect(r0.last.right, closeTo(width - kProfileGutter * scale, 0.5));
-      // Four square tiles, three gaps of 8.
-      for (final t in r0) {
-        expect(t.width, closeTo(t.height, 0.01));
-        expect(t.width, closeTo(r0.first.width, 0.01));
-      }
-      for (var i = 1; i < 4; i++) {
-        expect(
-          r0[i].left - r0[i - 1].right,
-          closeTo(kProfileStripGap * scale, 0.5),
-          reason: 'gap $i',
-        );
-      }
-      // The second row follows at the same gap, and a short row is not
-      // stretched to fill.
-      expect(r1.first.top - r0.first.bottom, closeTo(kProfileStripGap * scale, 0.5));
-      expect(r1.first.left, closeTo(r0.first.left, 0.5));
-      expect(r1.last.right, lessThan(r0.last.right));
-    });
-
-    testWidgets('the heading and the first row have not moved', (
-      tester,
-    ) async {
-      // The build-62 positions, with the strip where the grid now is.
-      await pumpTheirs(
-        tester,
-        posts: [
-          _milestone(0),
-          _milestone(1),
-          for (var i = 2; i < 9; i++) _session(i),
-        ],
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('friend-tile-s2-3')),
+        150,
+        scrollable: find.descendant(of: find.byKey(kOtherProfileScrollKey), matching: find.byType(Scrollable)).first,
       );
-      expect(
-        tester.getRect(find.text('Posts')).top,
-        closeTo(619.64, 0.5),
-      );
-      // The grid's first row, which is the third tile on the page: the
-      // Milestones strip holds the first two.
-      expect(
-        tester.getRect(find.byType(ProfileStripTile).at(2)).top,
-        closeTo(663.45, 0.5),
-      );
-    });
-
-    testWidgets('the Milestones strip is still a sideways scroller', (
-      tester,
-    ) async {
-      await pumpTheirs(
-        tester,
-        posts: [_milestone(0), _milestone(1), _session(0)],
-      );
-      final scrollers = find.descendant(
-        of: find.byType(OtherProfileScreen),
-        matching: find.byWidgetPredicate(
-          (w) =>
-              w is SingleChildScrollView &&
-              w.scrollDirection == Axis.horizontal,
-        ),
-      );
-      // Exactly one: Milestones. Posts is a grid now.
-      expect(scrollers, findsOneWidget);
-      // And it is full-bleed: its own padding is the gutter.
-      final strip = tester.widget<SingleChildScrollView>(scrollers);
-      expect(strip.padding, isNotNull);
-      expect(tester.getRect(scrollers).left, 0);
-    });
-
-    testWidgets('the last row ends above the bar where my own content does', (
-      tester,
-    ) async {
-      await pumpTheirs(
-        tester,
-        posts: [
-          _milestone(0),
-          _milestone(1),
-          for (var i = 2; i < 12; i++) _session(i),
-        ],
-      );
-      final scale = figmaScale(
-        tester.element(find.byType(OtherProfileScreen)),
-      );
-      await tester.drag(find.byType(SingleChildScrollView).first, const Offset(0, -2000));
       await tester.pumpAndSettle();
-      final bar = tester.getRect(find.byType(ProfileActionBar));
-      final lastTile = tester.getRect(find.byType(ProfileStripTile).last);
-      // kSpacingBase, the same trailing space the personal Profile leaves
-      // under its account block at its own scroll end.
-      expect(bar.top - lastTile.bottom, closeTo(kSpacingBase * scale, 0.5));
+      final row = [
+        for (final (i, id) in ['s5', 's4', 's3'].indexed)
+          tester.getRect(find.byKey(ValueKey('friend-tile-$id-$i'))),
+      ];
+      expect(row.first.left, closeTo(kProfileGutter * scale, 0.5));
+      expect(row.last.right, closeTo(w13 - kProfileGutter * scale, 0.5));
+      for (final r in row) {
+        expect(r.top, closeTo(row.first.top, 0.01));
+        expect(r.size.width, closeTo(a.size.width, 0.01));
+        expect(r.size.height, closeTo(a.size.height, 0.01));
+      }
+      final fourth = tester.getRect(find.byKey(const ValueKey('friend-tile-s2-3')));
+      expect(fourth.top - row.first.bottom, closeTo(8, 0.5));
+      expect(fourth.left, closeTo(row.first.left, 0.5));
+      expect(find.text('4 photos'), findsOneWidget);
+      expectNoOverflow(tester);
     });
+
+    testWidgets('a tile opens its post', (tester) async {
+      await pumpTheirs(tester, posts: [_session(0)]);
+      await tester.tap(find.byKey(const ValueKey('friend-tile-s0-0')));
+      await tester.pumpAndSettle();
+      expect(find.byType(SinglePostScreen), findsOneWidget);
+    });
+
+    testWidgets('a friend who has shared nothing: one quiet line', (tester) async {
+      await pumpTheirs(tester);
+      expect(find.text(kNothingShared), findsOneWidget);
+      expect(find.byKey(kOtherProfileGridKey), findsNothing);
+    });
+
+    testWidgets('the last row clears the bar', (tester) async {
+      await pumpTheirs(tester, posts: [for (var i = 0; i < 20; i++) _session(i)]);
+      final scrollable = find.descendant(of: find.byKey(kOtherProfileScrollKey), matching: find.byType(Scrollable)).first;
+      await tester.scrollUntilVisible(find.byKey(const ValueKey('friend-tile-s0-19')), 300, scrollable: scrollable);
+      await tester.drag(scrollable, const Offset(0, -2000));
+      await tester.pumpAndSettle();
+      final last = tester.getRect(find.byKey(const ValueKey('friend-tile-s0-19')));
+      final bar = tester.getRect(find.byType(ProfileActionBar));
+      expect(last.bottom, lessThan(bar.top));
+      expectNoOverflow(tester);
+    });
+  });
+
+  group('two phones, three text sizes: a friend with everything shared', () {
+    final finished = FinishedPost(
+      id: 'f0',
+      authorUid: them,
+      author: const PostAuthor(username: 'cass', displayName: 'Cass'),
+      createdAt: DateTime(2026, 10, 20),
+      caption: null,
+      photos: const [
+        PostPhoto(url: 'https://x/f0a.jpg', storagePath: 'p'),
+        PostPhoto(url: 'https://x/f0b.jpg', storagePath: 'p'),
+      ],
+      taskName: 'Learning the whole of the Goldberg Variations',
+      totalSeconds: 27780,
+    );
+    for (final (name, screen) in [('SE 1st gen', Size(320, 568)), ('SE 3rd gen', Size(375, 667)), ('13 Pro', Size(w13, h13))]) {
+      for (final ts in [0.824, 1.0, 1.235]) {
+        testWidgets('$name at $ts', (tester) async {
+          await pumpTheirs(
+            tester,
+            screen: screen,
+            textScale: ts,
+            since: DateTime(2026, 9, 9),
+            posts: [finished, _milestone(0), _milestone(1, photo: false), _session(0), _session(1)],
+          );
+          expectNoOverflow(tester);
+          final order = [
+            tester.getRect(find.byType(ProgressRing).first),
+            tester.getRect(find.text('cass')),
+            tester.getRect(find.text('Friends since September')),
+            tester.getRect(find.byType(ProfileStat).first),
+          ];
+          for (var i = 1; i < order.length; i++) {
+            expect(order[i].top, greaterThanOrEqualTo(order[i - 1].bottom - 0.5), reason: 'row $i');
+          }
+          final labels = [
+            for (final l in ['hours', 'milestones', 'finished'])
+              tester.getRect(find.descendant(of: find.byType(ProfileStat), matching: find.text(l))),
+          ];
+          expect(labels[1].left, greaterThan(labels[0].right));
+          expect(labels[2].left, greaterThan(labels[1].right));
+          expect(labels[2].right, lessThanOrEqualTo(screen.width));
+
+          final scrollable = find.descendant(of: find.byKey(kOtherProfileScrollKey), matching: find.byType(Scrollable)).first;
+          final f = find.byKey(const ValueKey('friend-tile-f0-0'));
+          await tester.scrollUntilVisible(f, 100, scrollable: scrollable);
+          await tester.pumpAndSettle();
+          // October: finished, then the two milestones — one row of three.
+          final row = [
+            tester.getRect(f),
+            tester.getRect(find.byKey(const ValueKey('friend-tile-m1-1'))),
+            tester.getRect(find.byKey(const ValueKey('friend-tile-m0-2'))),
+          ];
+          expect(row[2].top, closeTo(row[0].top, 0.01));
+          expect(row[2].right, lessThanOrEqualTo(screen.width));
+          expect(row[0].width / row[0].height, closeTo(3 / 4, 0.001));
+          final summary = tester.getRect(find.text('1 finished · 2 milestones'));
+          expect(summary.left, greaterThan(tester.getRect(find.text('October 2026')).right));
+          // The finished tile: its ring, its words, inside it.
+          expect(find.descendant(of: f, matching: find.text('7h')), findsOneWidget);
+          final box = row[0];
+          for (final words in ['Finished', 'Learning the whole of the Goldberg Variations']) {
+            final r = tester.getRect(find.descendant(of: f, matching: find.text(words)));
+            expect(r.left, greaterThanOrEqualTo(box.left));
+            expect(r.right, lessThanOrEqualTo(box.right + 0.01));
+            expect(r.bottom, lessThanOrEqualTo(box.bottom + 0.01));
+          }
+          // A milestone post with no photos at all: still its tile.
+          final bare = find.byKey(const ValueKey('friend-tile-m1-1'));
+          expect(find.descendant(of: bare, matching: find.text('20 hours')), findsOneWidget);
+          await tester.scrollUntilVisible(find.byKey(const ValueKey('friend-tile-s0-1')), 100, scrollable: scrollable);
+          await tester.pumpAndSettle();
+          expect(find.text('2 photos'), findsOneWidget);
+          expectNoOverflow(tester);
+        });
+      }
+    }
   });
 
   group('whatever the text size', () {
@@ -805,157 +827,6 @@ void main() {
       }
     }
   });
-  /// The personal Profile's elements, and their counterparts on a
-  /// friend's profile. The page is the same composition about somebody
-  /// else, so every one of these stands in its counterpart's place.
-  group('element for element', () {
-    Finder statFigure(WidgetTester tester, Type screen) {
-      final scale = figmaScale(tester.element(find.byType(screen)));
-      return find.byWidgetPredicate(
-        (w) =>
-            w is Text &&
-            w.style?.fontSize != null &&
-            (w.style!.fontSize! - kProfileStatFigureSize * scale).abs() < 0.01,
-      );
-    }
-
-    for (final ts in [0.824, 1.0, 1.235]) {
-      testWidgets('at textScale $ts, every element stands in its place', (
-        tester,
-      ) async {
-        await pumpMine(tester, textScale: ts);
-        final lines = find.byWidgetPredicate(
-          (w) => w is SizedBox && w.height == 1,
-        );
-        final mine = <String, Rect>{
-          'ring': tester.getRect(find.byType(ProgressRing).first),
-          'handle': tester.getRect(find.text('tanaka')),
-          'subtitle': tester.getRect(
-            find.textContaining('to your next milestone'),
-          ),
-          'stats': tester.getRect(statFigure(tester, ProfileScreen).first),
-          'hairline 1': tester.getRect(lines.at(0)),
-          'Friends': tester.getRect(find.text('Friends')),
-          'hairline 2': tester.getRect(lines.at(1)),
-          'Milestones': tester.getRect(find.text('Milestones')),
-          'strip': tester.getRect(find.byType(ProfileStripTile).first),
-          'hairline 3': tester.getRect(lines.at(2)),
-          'last heading': tester.getRect(find.text('In progress')),
-          'last row': tester.getRect(find.byType(ProgressRing).at(1)),
-        };
-        final lastLine = tester.getRect(find.text('Task 0')).bottom;
-
-        await pumpTheirs(
-          tester,
-          textScale: ts,
-          posts: [_milestone(0), _milestone(1), _session(0)],
-        );
-        final rules = find.byType(ProfileHairline);
-        final theirs = <String, Rect>{
-          'ring': tester.getRect(find.byType(ProgressRing).first),
-          'handle': tester.getRect(find.text('cass')),
-          'subtitle': tester.getRect(find.text('Friends').first),
-          'stats': tester.getRect(statFigure(tester, OtherProfileScreen).first),
-          'hairline 1': tester.getRect(rules.at(0)),
-          'Friends': tester.getRect(
-            find.descendant(
-              of: find.byType(ProfileHeading),
-              matching: find.text('Friends'),
-            ),
-          ),
-          'hairline 2': tester.getRect(rules.at(1)),
-          'Milestones': tester.getRect(find.text('Milestones')),
-          'strip': tester.getRect(find.byType(ProfileStripTile).first),
-          'hairline 3': tester.getRect(rules.at(2)),
-          'last heading': tester.getRect(find.text('Posts')),
-          'last row': tester.getRect(find.byType(ProfileStripTile).last),
-        };
-
-        for (final key in mine.keys) {
-          expect(
-            theirs[key]!.top,
-            closeTo(mine[key]!.top, 0.5),
-            reason: '$key top ($ts)',
-          );
-        }
-        // The left edge, for everything that starts on the gutter rather
-        // than being centred.
-        for (final key in [
-          'hairline 1',
-          'hairline 2',
-          'hairline 3',
-          'Friends',
-          'Milestones',
-          'strip',
-          'last heading',
-        ]) {
-          expect(
-            theirs[key]!.left,
-            closeTo(mine[key]!.left, 0.5),
-            reason: '$key left ($ts)',
-          );
-        }
-        // Every rule runs the same width, gutter to gutter.
-        for (final key in ['hairline 1', 'hairline 2', 'hairline 3']) {
-          expect(
-            theirs[key]!.right,
-            closeTo(mine[key]!.right, 0.5),
-            reason: '$key right ($ts)',
-          );
-          expect(
-            theirs[key]!.left,
-            closeTo(mine['Friends']!.left, 0.5),
-            reason: '$key starts where "Friends" does ($ts)',
-          );
-        }
-        // Centred things are centred on the same line.
-        for (final key in ['ring', 'handle', 'subtitle']) {
-          expect(
-            theirs[key]!.center.dx,
-            closeTo(mine[key]!.center.dx, 0.5),
-            reason: '$key centre ($ts)',
-          );
-        }
-        // The ring is the same ring.
-        expect(theirs['ring']!.size, mine['ring']!.size);
-        // The one place the two pages may differ: the last strip ends
-        // lower or higher than the personal Profile's last line by
-        // exactly how much an 80 tile differs from the ring row it
-        // stands in for — a point at the default size — and by nothing
-        // else.
-        final context = tester.element(find.byType(OtherProfileScreen));
-        final overhang = kProfileStripTile * figmaScale(context) -
-            profileRingRowHeight(context);
-        expect(
-          theirs['last row']!.bottom,
-          closeTo(lastLine + overhang, 0.5),
-          reason: 'the last line ($ts)',
-        );
-        if (ts == 1.0) {
-          expect(overhang, closeTo(1, 0.5), reason: 'a point at default text');
-        }
-      });
-    }
-
-    testWidgets('the ring row height the clearance is built on is the real one', (
-      tester,
-    ) async {
-      // The last section stands in the ring row's box, so the figure that
-      // box is computed from cannot be allowed to drift from the widget.
-      for (final ts in [0.824, 1.0, 1.235]) {
-        await pumpMine(tester, textScale: ts);
-        final context = tester.element(find.byType(ProfileScreen));
-        final ringTop = tester.getRect(find.byType(ProgressRing).at(1)).top;
-        final labelBottom = tester.getRect(find.text('Task 0')).bottom;
-        expect(
-          profileRingRowHeight(context),
-          closeTo(labelBottom - ringTop, 0.5),
-          reason: 'at $ts',
-        );
-      }
-    });
-  });
-
 }
 
 /// What the profile asked for, without a Firestore in the way.

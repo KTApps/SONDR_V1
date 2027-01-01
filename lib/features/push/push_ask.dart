@@ -176,7 +176,7 @@ enum PushDestination { profile, post, comments }
 PushDestination? pushDestinationOf(String type) => switch (type) {
   'request' || 'accepted' || 'invite' => PushDestination.profile,
   'comment' || 'reply' => PushDestination.comments,
-  'milestone' => PushDestination.post,
+  'milestone' || 'finished' => PushDestination.post,
   _ => null,
 };
 

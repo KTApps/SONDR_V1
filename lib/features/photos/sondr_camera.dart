@@ -226,6 +226,18 @@ const Key kViewfinderKey = Key('sondr-viewfinder');
 const Key kShutterKey = Key('sondr-shutter');
 const Key kScreenFlashKey = Key('sondr-screen-flash');
 
+/// The lens one capture journey is on.
+///
+/// A journey can come back to the camera — Retake — and each time it does
+/// a new camera screen is built. Without this the new one opened on the
+/// rear, so a selfie retaken meant flipping again every time.
+class LensMemory {
+  LensMemory({this.front = false});
+
+  /// True when the last shot was taken with the front camera.
+  bool front;
+}
+
 /// The sondr camera: a 3:4 viewfinder and a shutter that doubles as the
 /// task's progress ring.
 ///
@@ -241,7 +253,14 @@ class SondrCameraScreen extends StatefulWidget {
     this.session,
     this.onOpenSettings,
     this.screenFlash,
+    this.lens,
   });
+
+  /// Which lens to open on, and where the lens a shot was taken with is
+  /// written. One [LensMemory] held across a journey's cameras is what
+  /// makes Retake reopen the camera that took the photo. Null opens on
+  /// the rear and remembers nothing.
+  final LensMemory? lens;
 
   /// Null for a shot that belongs to no task — the profile photo — when the
   /// header is the [sessionLabel] alone.
@@ -278,7 +297,7 @@ class _SondrCameraScreenState extends State<SondrCameraScreen>
   bool _screenLit = false;
   CameraTrouble? _trouble;
   CaptureFlash _flash = CaptureFlash.off;
-  bool _front = false;
+  late bool _front = widget.lens?.front ?? false;
   bool _busy = false;
   bool _ready = false;
 
@@ -376,6 +395,9 @@ class _SondrCameraScreenState extends State<SondrCameraScreen>
       setState(() => _busy = false);
       return;
     }
+    // The lens that took it, not the one asked for: a phone with one
+    // camera answers with the one it has.
+    widget.lens?.front = _session.isFront;
     // Crop before anyone sees it, so the review screen shows exactly the
     // file that will be stored.
     // Off the UI thread: this screen is showing a live preview and must not

@@ -84,6 +84,7 @@ void paintMilestoneCover(
   required int milestoneHours,
   required CoverTextStyles styles,
   List<PhotoFraming>? framings,
+  String? figure,
 }) {
   final size = kMilestoneFrameSize;
   final frame = Offset.zero & size;
@@ -105,7 +106,27 @@ void paintMilestoneCover(
 
   // The hours over the word, centred in the ring, at the one size every
   // page uses — the styles are the card's own.
-  final figure = TextPainter(
+  //
+  // [figure] given, it stands alone: a finished task's whole time
+  // ("7h 43m"), with no word under it, scaled down if it is too wide for
+  // the ring as the card's own centre does.
+  if (figure != null) {
+    final words = TextPainter(
+      text: TextSpan(text: figure, style: styles.figure),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    final room = MilestoneRingCentre.widthFor(kMilestoneRingSize, onPhoto: true);
+    final k = words.width > room ? room / words.width : 1.0;
+    canvas.save();
+    canvas.translate(centre.dx, centre.dy);
+    canvas.scale(k);
+    words.paint(canvas, Offset(-words.width / 2, -words.height / 2));
+    canvas.restore();
+    words.dispose();
+    return;
+  }
+  final hours = TextPainter(
     text: TextSpan(text: '$milestoneHours', style: styles.figure),
     textDirection: TextDirection.ltr,
   )..layout();
@@ -113,11 +134,11 @@ void paintMilestoneCover(
     text: TextSpan(text: 'hours', style: styles.unit),
     textDirection: TextDirection.ltr,
   )..layout();
-  final total = figure.height + unit.height;
+  final total = hours.height + unit.height;
   final top = centre.dy - total / 2;
-  figure.paint(canvas, Offset(centre.dx - figure.width / 2, top));
-  unit.paint(canvas, Offset(centre.dx - unit.width / 2, top + figure.height));
-  figure.dispose();
+  hours.paint(canvas, Offset(centre.dx - hours.width / 2, top));
+  unit.paint(canvas, Offset(centre.dx - unit.width / 2, top + hours.height));
+  hours.dispose();
   unit.dispose();
 }
 
@@ -127,6 +148,7 @@ Future<Uint8List> renderMilestoneCover({
   required int milestoneHours,
   required CoverTextStyles styles,
   List<PhotoFraming>? framings,
+  String? figure,
   JpegEncoder encoder = const PlatformJpegEncoder(),
 }) async {
   final recorder = ui.PictureRecorder();
@@ -138,6 +160,7 @@ Future<Uint8List> renderMilestoneCover({
     milestoneHours: milestoneHours,
     styles: styles,
     framings: framings,
+    figure: figure,
   );
   final picture = recorder.endRecording();
   final image = await picture.toImage(kCoverWidth, kCoverHeight);

@@ -5,7 +5,9 @@ import '../../shared/sondr_action.dart';
 import '../feed/band_story.dart' show SegmentUnit;
 import '../feed/models/post.dart';
 import '../feed/widgets/milestone_card.dart';
+import '../tasks/finished.dart';
 import 'capture_review_screen.dart' show ShareState;
+import 'milestone_arrange_screen.dart' show kNotNowLabel;
 import 'share_review_scaffold.dart';
 
 /// The final look: the card exactly as friends will see it — the handle,
@@ -43,7 +45,18 @@ class MilestoneFinalLookScreen extends StatelessWidget {
     this.unit,
     this.onKeep,
     this.onShare,
+    this.finished,
+    this.days,
+    this.sessionCount,
   });
+
+  /// A finished task's numbers: the card is then a finished post's, and
+  /// the second action is "Not now". Null for a milestone.
+  final FinishedStats? finished;
+
+  /// The line a milestone post carries from build 123; null shows none.
+  final int? days;
+  final int? sessionCount;
 
   /// The post's photos in the arranged order, each with its framing and
   /// its session; the new shot as a file:// URL until it is uploaded.
@@ -73,7 +86,21 @@ class MilestoneFinalLookScreen extends StatelessWidget {
   final Future<bool> Function(WidgetRef ref, String? caption)? onShare;
 
   /// The post as it will be, for the card to draw.
-  MilestonePost _preview(String? caption) => MilestonePost(
+  MilestonePost _preview(String? caption) => finished != null
+      ? FinishedPost(
+          id: 'preview',
+          authorUid: 'preview',
+          author: PostAuthor(username: handle, displayName: ''),
+          createdAt: DateTime.now(),
+          caption: caption,
+          photos: photos,
+          taskName: taskName,
+          totalSeconds: finished!.totalSeconds,
+          days: finished!.days,
+          sessionCount: finished!.sessions,
+          photoCount: finished!.photos,
+        )
+      : MilestonePost(
     id: 'preview',
     // Not the viewer's own: friends see Like, not Likes.
     authorUid: 'preview',
@@ -86,6 +113,8 @@ class MilestoneFinalLookScreen extends StatelessWidget {
     totalHours: milestoneHours,
     segments: segments,
     unit: unit,
+    days: days,
+    sessionCount: sessionCount,
   );
 
   @override
@@ -107,6 +136,7 @@ class MilestoneFinalLookScreen extends StatelessWidget {
               : null,
       onShare: onShare,
       onKeep: onKeep,
+      keepLabel: finished == null ? null : kNotNowLabel,
       onFinished: (result) => Navigator.of(context).pop(
         FinalLookOutcome(
           result == ShareReviewResult.shared ? FinalLookOutcomeKind.shared : FinalLookOutcomeKind.kept,

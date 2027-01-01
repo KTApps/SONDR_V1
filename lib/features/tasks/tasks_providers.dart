@@ -90,6 +90,29 @@ class TasksController extends AsyncNotifier<List<Task>> {
   /// Removes [taskId]'s document and refreshes the list. The task's photos
   /// and collages are removed by `deleteTask`, which calls this last, so the
   /// list only loses the task once nothing of it is left behind.
+  /// Finish [taskId] at [at], or pick it up again with [at] null. The
+  /// field only; not a second of its history moves.
+  Future<void> setFinished(String taskId, DateTime? at) async {
+    final current = state.value ?? await _repo.fetchAll();
+    final task = current.where((t) => t.id == taskId).firstOrNull;
+    if (task == null || (task.finished && at != null && task.finishedAt == at)) {
+      return;
+    }
+    if (!task.finished && at == null) return;
+    final repo = _repo;
+    if (repo is TaskFinishWrites) {
+      await (repo as TaskFinishWrites).setFinished(taskId, at);
+    } else {
+      await repo.save(task.finishedAs(at));
+    }
+    state = AsyncData(await _repo.fetchAll());
+  }
+
+  Future<void> finishTask(String taskId, {DateTime? at}) =>
+      setFinished(taskId, at ?? DateTime.now());
+
+  Future<void> pickUpTask(String taskId) => setFinished(taskId, null);
+
   Future<void> deleteTask(String taskId) async {
     await _repo.delete(taskId);
     state = AsyncData(await _repo.fetchAll());
@@ -290,7 +313,17 @@ final tasksProvider =
 final activeTasksProvider = Provider<List<Task>>((ref) {
   return _byName([
     for (final t in ref.watch(tasksProvider).value ?? const <Task>[])
-      if (!t.archived) t,
+      if (!t.archived && !t.finished) t,
+  ]);
+});
+
+/// Finished and not put away: listed after the active tasks wherever tasks
+/// are listed, and never offered to start. A task both finished and
+/// archived is with the archived ones.
+final finishedShelfProvider = Provider<List<Task>>((ref) {
+  return _byName([
+    for (final t in ref.watch(tasksProvider).value ?? const <Task>[])
+      if (t.finished && !t.archived) t,
   ]);
 });
 
@@ -334,5 +367,7 @@ final selectedTaskProvider = Provider<Task?>((ref) {
   final id = ref.watch(selectedTaskIdProvider);
   if (id == null) return null;
   final tasks = ref.watch(tasksProvider).value ?? const <Task>[];
-  return tasks.where((t) => t.id == id).firstOrNull;
+  // A finished task cannot be started, so it is never the chosen one —
+  // even where its id is still the one held (finished on another phone).
+  return tasks.where((t) => t.id == id && !t.finished).firstOrNull;
 });

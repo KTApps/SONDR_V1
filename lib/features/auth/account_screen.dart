@@ -25,8 +25,11 @@ import 'more_sheet.dart';
 /// its own screen, so it's just the body (no Scaffold/AppBar). The hosting
 /// screen supplies a bounded height for the sign-out [Spacer].
 class AccountBody extends ConsumerWidget {
-  const AccountBody({super.key});
+  const AccountBody({super.key, this.more = true});
 
+  /// Whether the block ends in its own "More". Profile has the word in
+  /// its top corner now, and leaves this one out.
+  final bool more;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -43,11 +46,17 @@ class AccountBody extends ConsumerWidget {
     // guest view used to carry a SingleChildScrollView because the page was a
     // fixed Column that it did not fit inside; nested in a scrolling page that
     // would be a viewport with no bounded height.
-    return isGuest ? _GuestView() : _SignedInView(email: user.email ?? '');
+    return isGuest
+        ? _GuestView(more: more)
+        : _SignedInView(email: user.email ?? '', more: more);
   }
 }
 
 class _GuestView extends StatelessWidget {
+  const _GuestView({required this.more});
+
+  final bool more;
+
   @override
   Widget build(BuildContext context) {
     final tokens = GreyscaleTokens.of(context);
@@ -108,7 +117,7 @@ class _GuestView extends StatelessWidget {
         const TermsNotice(),
         // A guest's More: the three pages and nothing else. Below the
         // sentence, so every row above it is exactly where it was.
-        const Center(child: _MoreWord(signedIn: false)),
+        if (more) const Center(child: _MoreWord(signedIn: false)),
         // Breathing room above the tab bar — the button sat jammed against it.
         SizedBox(height: kSpacingBase * scale),
       ],
@@ -174,8 +183,9 @@ class _MoreWordState extends ConsumerState<_MoreWord> {
 }
 
 class _SignedInView extends ConsumerWidget {
-  const _SignedInView({required this.email});
+  const _SignedInView({required this.email, required this.more});
   final String email;
+  final bool more;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -233,7 +243,7 @@ class _SignedInView extends ConsumerWidget {
         // out, the three pages and Debug all moved behind it: five words in
         // a row needed 372 of the 345 this block has at the default text
         // size, and a sixth was about to be asked for.
-        const Center(child: _MoreWord(signedIn: true)),
+        if (more) const Center(child: _MoreWord(signedIn: true)),
         // The footer's own bottom margin, clearing the tab bar. The page no
         // longer adds padding here — this is the one thing setting it. Base
         // tier rather than a section break: the tab bar's own 40 already

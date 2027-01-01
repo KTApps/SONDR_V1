@@ -97,14 +97,14 @@ void main() {
     for (var i = 0; i < 60; i++) {
       await tester.pump(const Duration(milliseconds: 10));
       expect(showsAda(tester), isFalse, reason: 'frame $i still shows the old account');
-      final blank = find.byType(ProfileScreen).evaluate().isNotEmpty && find.text('Milestones').evaluate().isEmpty;
+      final blank = find.byType(ProfileScreen).evaluate().isNotEmpty && find.text('milestones').evaluate().isEmpty;
       if (blank) blankFrames++;
-      if (find.text('Milestones').evaluate().isNotEmpty) guestFrames++;
+      if (find.text('milestones').evaluate().isNotEmpty) guestFrames++;
     }
     expect(blankFrames, greaterThan(0), reason: 'blank while the guest\'s data is on its way');
     expect(guestFrames, greaterThan(0), reason: 'and the guest\'s page once it is in');
     await tester.pumpAndSettle();
-    expect(find.text('Milestones'), findsOneWidget);
+    expect(find.text('milestones'), findsOneWidget);
     expect(showsAda(tester), isFalse);
   });
 

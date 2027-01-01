@@ -21,6 +21,8 @@ import 'package:sondr/features/photos/models/photo.dart';
 import 'package:sondr/features/photos/photos_repository.dart';
 import 'package:sondr/features/profile/milestone_strip.dart';
 import 'package:sondr/features/profile/profile_metrics.dart';
+import 'package:sondr/features/photos/your_work.dart';
+import 'package:sondr/features/photos/your_work_screen.dart';
 import 'package:sondr/features/profile/profile_screen.dart';
 import 'package:sondr/features/shell/main_shell.dart';
 import 'package:sondr/features/tasks/models/task.dart';
@@ -104,6 +106,14 @@ void main() {
           Task(id: 'task$i', name: 'Task $i', secondsByDay: {today: 3600 + i * 60}),
       ])),
       currentUidProvider.overrideWithValue('me'),
+      // Profile's grid: enough photos that the page scrolls.
+      workDataProvider.overrideWith(
+        (ref) async => WorkData(
+          photos: [for (var i = 0; i < 24; i++) photo(100 + i)],
+          milestones: const [],
+          posts: const {},
+        ),
+      ),
       feedNowProvider.overrideWithValue(() => now),
       milestoneHintsProvider.overrideWithValue(MemoryMilestoneHints(const MilestoneHintState(tapped: true))),
       authUserProvider.overrideWith((ref) => const Stream<User?>.empty()),
@@ -205,17 +215,6 @@ void main() {
 
   Finder dial() => find.byWidgetPredicate((x) => x is SegmentedDial && x.size > 100);
 
-  // The sideways scrollers on Profile: the strip is the one holding the
-  // tiles, the rings the one holding the task rings.
-  Finder strip() => find.ancestor(
-    of: find.byType(ProfileStripTile).first,
-    matching: find.byType(SingleChildScrollView),
-  ).first;
-  Finder rings() => find.ancestor(
-    of: find.text('Task 0'),
-    matching: find.byType(SingleChildScrollView),
-  ).first;
-
   group('Home', () {
     testWidgets('the dial\'s centre swipe is the dial\'s: the period changes, the tab does not', (tester) async {
       await pump(tester);
@@ -298,57 +297,22 @@ void main() {
   });
 
   group('Profile', () {
-    testWidgets('the milestone strip keeps its drag at its first tile and its last', (tester) async {
+    // Build 123: the Milestones strip and the In-progress rings — the two
+    // sideways rows that kept their own drag — are gone. Profile is one
+    // grid, and nothing on it scrolls sideways.
+    testWidgets('nothing on the page scrolls sideways: a drag across the work grid changes the tab', (tester) async {
       await pump(tester);
       await goTo(tester, 'Profile');
-      final on = tester.getCenter(strip());
-      final row = scrollOf(tester, strip());
-      expect(row.maxScrollExtent, greaterThan(0));
-
-      // The first tile, dragged towards Posts.
-      await dragStaysOn(tester, 2, on, 250);
-      await dragStaysOn(tester, 2, on, 200, flick: true);
-      expect(row.pixels, 0);
-      // To the last, and on past it.
-      await dragStaysOn(tester, 2, on, -2000);
-      expect(row.pixels, row.maxScrollExtent);
-      await dragStaysOn(tester, 2, on, -250);
-      // And back from the end.
-      await dragStaysOn(tester, 2, on, 150);
-      expect(row.pixels, lessThan(row.maxScrollExtent));
+      expect(find.byType(ProfileStripTile), findsNothing);
+      expect(find.text('Task 0'), findsNothing);
+      final tile = find.byType(WorkPhotoTile).first;
+      await tester.ensureVisible(tile);
+      await tester.pumpAndSettle();
+      await swipe(tester, tester.getCenter(tile), const Offset(250, 0));
+      expect(at(tester), 1);
     });
 
-    testWidgets('the in-progress rings keep theirs, at the first ring and the last', (tester) async {
-      await pump(tester);
-      await goTo(tester, 'Profile');
-      final on = tester.getCenter(rings());
-      final row = scrollOf(tester, rings());
-      expect(row.maxScrollExtent, greaterThan(0));
-
-      await dragStaysOn(tester, 2, on, 250);
-      await dragStaysOn(tester, 2, on, 200, flick: true);
-      expect(row.pixels, 0);
-      await dragStaysOn(tester, 2, on, -2000);
-      expect(row.pixels, row.maxScrollExtent);
-      await dragStaysOn(tester, 2, on, -250);
-    });
-
-    testWidgets('too few to scroll, a row has no drag of its own — and is still not a tab swipe', (tester) async {
-      await pump(tester, tasks: 2, milestones: 2);
-      await goTo(tester, 'Profile');
-      expect(scrollOf(tester, strip()).maxScrollExtent, 0);
-      expect(scrollOf(tester, rings()).maxScrollExtent, 0);
-      for (final row in [strip(), rings()]) {
-        final r = tester.getRect(row);
-        // On a tile, and on the empty stretch of the row after the last.
-        for (final from in [Offset(r.left + 60, r.center.dy), Offset(r.right - 30, r.center.dy)]) {
-          await dragStaysOn(tester, 2, from, 250);
-          await dragStaysOn(tester, 2, from, 200, flick: true);
-        }
-      }
-    });
-
-    testWidgets('a drag from beside them changes the tab', (tester) async {
+    testWidgets('a drag across the hero changes the tab', (tester) async {
       await pump(tester);
       await goTo(tester, 'Profile');
       // The hero, at the top of the page.

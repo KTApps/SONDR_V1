@@ -48,14 +48,15 @@ class PostsRepository {
       db.collection('posts');
 
   /// Everything posted since [since] that this user is in the audience of
-  /// — their friends' and their own — newest first, with no cap: the feed's
-  /// days are built from it. The audience filter is what makes the read
+  /// — their friends' and their own — newest first, at most [limit]: the
+  /// feed's days are built from it. The audience filter is what makes the read
   /// rule provable. Index: (audience array-contains, createdAt desc).
-  Stream<List<Post>> watchSince(DateTime since) {
+  Stream<List<Post>> watchSince(DateTime since, {int limit = kFeedWeekLimit}) {
     return _posts
         .where('audience', arrayContains: uid)
         .where('createdAt', isGreaterThan: Timestamp.fromDate(since))
         .orderBy('createdAt', descending: true)
+        .limit(limit)
         .snapshots()
         .map(
           (snap) => withoutPending([for (final d in snap.docs) Post.fromMap(d.id, d.data())]),
@@ -771,10 +772,11 @@ List<T> fromMeAndFriends<T>(
               if (authorOf(item) == myUid || friendUids.contains(authorOf(item))) item,
           ];
 
-/// Where the last day starts: 24 hours before it was last asked. Asked
-/// again on the way back into the app and every [kFeedRefresh] while it
-/// is open — a listener never drops a post as it ages, so the query is
-/// re-made, and the feed also hides anything past the day as it draws.
+/// Where the feed's week starts: [kFeedWindow] before it was last asked.
+/// Asked again on the way back into the app and every [kFeedRefresh]
+/// while it is open — a listener never drops a post as it ages, so the
+/// feed hides anything past the week as it draws, and the query itself
+/// is re-made only on the hour (see [feedQueryCutoffProvider]).
 class FeedCutoff extends Notifier<DateTime> {
   Timer? _timer;
   AppLifecycleListener? _lifecycle;
@@ -794,12 +796,26 @@ class FeedCutoff extends Notifier<DateTime> {
     return _cutoff();
   }
 
-  DateTime _cutoff() => ref.read(feedNowProvider)().subtract(kFeedDay);
+  DateTime _cutoff() => ref.read(feedNowProvider)().subtract(kFeedWindow);
 
   void refresh() => state = _cutoff();
 }
 
 final feedCutoffProvider = NotifierProvider<FeedCutoff, DateTime>(FeedCutoff.new);
+
+/// [cutoff] on the hour before it. What the week's query asks from.
+DateTime feedQueryCutoff(DateTime cutoff) =>
+    DateTime(cutoff.year, cutoff.month, cutoff.day, cutoff.hour);
+
+/// Where the week's QUERY starts: the cutoff, on the hour. A new cutoff is
+/// a new query, and a new query reads every post of the week again — at
+/// every [kFeedRefresh] that would be the whole week twelve times an
+/// hour. On the hour, the listener stands for the hour and only what
+/// changes is read; the up-to-an-hour more it brings is hidden by
+/// [feedItems], which cuts at the exact moment.
+final feedQueryCutoffProvider = Provider<DateTime>(
+  (ref) => feedQueryCutoff(ref.watch(feedCutoffProvider)),
+);
 
 /// How many milestones the feed reads: a page more each time it is
 /// scrolled to the end.
@@ -816,7 +832,7 @@ final milestoneLimitProvider =
 final _recentStreamProvider = StreamProvider<List<Post>>((ref) {
   final repo = ref.watch(postsRepositoryProvider);
   if (repo == null) return Stream.value(const <Post>[]);
-  return repo.watchSince(ref.watch(feedCutoffProvider));
+  return repo.watchSince(ref.watch(feedQueryCutoffProvider));
 });
 
 final _milestonesStreamProvider = StreamProvider<List<Post>>((ref) {
@@ -832,7 +848,7 @@ final moreMilestonesProvider = Provider<bool>((ref) {
   return got != null && got.length >= ref.watch(milestoneLimitProvider);
 });
 
-/// The raw friends-only feed: the last day's posts and the milestones,
+/// The raw friends-only feed: the last week's posts and the milestones,
 /// merged, newest first (empty on the local backend).
 ///
 /// Private: everything reads [feedProvider], which is this with blocked

@@ -78,6 +78,16 @@ abstract interface class TaskFieldWrites {
   Future<void> setArchived(String taskId, bool archived);
 }
 
+/// Finishing a task, and picking it up again: the `finishedAt` field only.
+///
+/// Its own interface, apart from [TaskFieldWrites], so a repository written
+/// before tasks could be finished is still a whole one; the controller
+/// falls back to a whole-task save for those (single-writer stand-ins).
+abstract interface class TaskFinishWrites {
+  /// Mark [taskId] finished at [at], or not finished when [at] is null.
+  Future<void> setFinished(String taskId, DateTime? at);
+}
+
 /// [TaskFieldWrites] over a repository that can only write whole tasks.
 ///
 /// The in-memory stand-ins the tests use are single-writer, so reading the

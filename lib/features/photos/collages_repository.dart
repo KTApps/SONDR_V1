@@ -35,9 +35,57 @@ class CollagesRepository {
     final snap = await _col.where('taskId', isEqualTo: taskId).get();
     for (final d in snap.docs) {
       final collage = Collage.fromMap(d.data());
+      // A finished task's moment is not a milestone: it has no hours.
+      if (collage.isFinished) continue;
       if (collage.photoIds.contains(photoId)) return collage.milestoneHours;
     }
     return null;
+  }
+
+  /// Write down that [taskId] was finished: its photos kept together, and
+  /// the numbers it was finished with. The record lives beside the
+  /// milestone collages under `{taskId}_0` — no milestone is at 0 hours.
+  ///
+  /// Merged, so finishing a task a second time (picked up, then finished
+  /// again) keeps the post a first finish was shared as. A selection the
+  /// owner curated is kept too; only the numbers are refreshed.
+  Future<void> saveFinished(
+    String taskId, {
+    required String taskName,
+    required List<String> photoIds,
+    required int totalSeconds,
+    required int days,
+    required int sessions,
+    required DateTime finishedAt,
+  }) async {
+    final ref = _col.doc(Collage.docId(taskId, Collage.finishedHours));
+    final existing = await ref.get();
+    final curated = existing.data()?['edited'] == true;
+    await ref.set({
+      'taskId': taskId,
+      'milestoneHours': Collage.finishedHours,
+      'kind': Collage.kindFinished,
+      'taskName': taskName,
+      if (!curated) 'photoIds': photoIds,
+      if (!curated) 'edited': false,
+      'totalSeconds': totalSeconds,
+      'days': days,
+      'sessions': sessions,
+      'createdAt': Timestamp.fromDate(finishedAt),
+    }, SetOptions(merge: true));
+  }
+
+  /// The task was picked up again. Its finished moment goes — unless it
+  /// was shared, in which case the post is still there and so is this.
+  /// Returns whether it went.
+  Future<bool> dropFinishedUnlessShared(String taskId) async {
+    final ref = _col.doc(Collage.docId(taskId, Collage.finishedHours));
+    final existing = await ref.get();
+    final data = existing.data();
+    if (data == null) return false;
+    if (Collage.fromMap(data).isShared) return false;
+    await ref.delete();
+    return true;
   }
 
   /// Drop [photoId] from whichever of [taskId]'s collages hold it, keeping
@@ -263,7 +311,12 @@ final collagesListProvider =
     FutureProvider.autoDispose<List<Collage>>((ref) async {
   ref.keepAlive(); // refreshed by invalidatePhotoViews, never disposed
   final all = await ref.watch(collageRecordsProvider.future);
-  return [for (final c in all) if (c.photoIds.isNotEmpty) c];
+  // Milestones only: a finished task's moment is kept in the same place
+  // and is read on its own (finishedMomentsProvider).
+  return [
+    for (final c in all)
+      if (c.photoIds.isNotEmpty && !c.isFinished) c,
+  ];
 });
 
 /// A collage's photos, resolved live from its ordered photo ids (keyed by the

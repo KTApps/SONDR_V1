@@ -122,7 +122,7 @@ void main() {
   bool populated(WidgetTester tester) =>
       find.text('Golf').evaluate().isNotEmpty || find.text('Spanish').evaluate().isNotEmpty;
   bool guestProfile(WidgetTester tester) =>
-      find.text('Milestones').evaluate().isNotEmpty && !populated(tester);
+      find.text('milestones').evaluate().isNotEmpty && !populated(tester);
   bool blurUp(WidgetTester tester) => find.byType(BlurSheet).evaluate().isNotEmpty;
 
   /// What each frame shows, for the report.

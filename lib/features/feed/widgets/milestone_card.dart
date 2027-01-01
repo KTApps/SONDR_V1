@@ -68,6 +68,10 @@ class MilestoneCard extends ConsumerStatefulWidget {
 /// The frame's corner, as the milestone card has always been cut.
 const double kMilestoneCardRadius = kPostCardRadius;
 
+/// The title on the card's cover, and the numbers under it.
+const Key kMilestoneTitleKey = ValueKey('milestone-card-title');
+const Key kMilestoneStatsKey = ValueKey('milestone-card-stats');
+
 /// What a long-press on one of my photo pages asks.
 const String kHidePageTitle = 'Delete this photo?';
 const String kHidePageBody = "It stays in the milestone's collage.";
@@ -308,7 +312,10 @@ class _MilestoneCardState extends ConsumerState<MilestoneCard>
     final tokens = GreyscaleTokens.of(context);
     switch (page.kind) {
       case MilestonePageKind.noPhoto:
-        return MilestoneNoPhotoFrame(milestoneHours: post.milestoneHours);
+        return MilestoneNoPhotoFrame(
+          milestoneHours: post.milestoneHours,
+          figure: ringFigureOf(post),
+        );
       case MilestonePageKind.cover:
         final cover = post.coverUrl;
         if (cover != null && cover.isNotEmpty) {
@@ -350,6 +357,7 @@ class _MilestoneCardState extends ConsumerState<MilestoneCard>
       photos: [for (final p in shown) postImageProvider(p.url)],
       framings: [for (final p in shown) p.framing],
       milestoneHours: widget.post.milestoneHours,
+      figure: ringFigureOf(widget.post),
     );
   }
 }
@@ -374,6 +382,7 @@ class _Bottom extends StatelessWidget {
   Widget build(BuildContext context) {
     final caption = hint ? kMilestoneHintText : post.caption;
     final session = pageSession(page, post);
+    final stats = pageStatsLine(page, post);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -381,11 +390,31 @@ class _Bottom extends StatelessWidget {
         IgnorePointer(
           child: Text(
             pageTaskLine(page, post),
+            key: kMilestoneTitleKey,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: kPostCardTaskStyle,
           ),
         ),
+        // How long it took, on the cover: a finished task's, and a
+        // milestone's from build 123. A post without the numbers has no
+        // line and no gap for one.
+        if (stats != null) ...[
+          const SizedBox(height: 3),
+          IgnorePointer(
+            child: Text(
+              stats,
+              key: kMilestoneStatsKey,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13,
+                color: kPostCardText,
+                shadows: kTextShadows,
+              ),
+            ),
+          ),
+        ],
         if (caption != null && caption.isNotEmpty) ...[
           const SizedBox(height: 3),
           if (hint)

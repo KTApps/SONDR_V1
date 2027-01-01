@@ -20,9 +20,15 @@ import { pairOf } from "./push";
  * are the author's accepted friends now — an audience is the author's to
  * write, and a modified app could fill one with strangers.
  */
+/** The kinds of post whose friends are told, each by a notice of its own type. */
+export const ANNOUNCED: readonly unknown[] = ["milestone", "finished"];
+
 export async function fanOutMilestone(db: Firestore, postId: string): Promise<number> {
   const post = await db.doc(`posts/${postId}`).get();
-  if (!post.exists || post.get("type") !== "milestone") return 0;
+  // A milestone, or — from build 123 — a task finished: the same notice
+  // to the same people, saying which. Nothing else is announced.
+  const type = post.get("type");
+  if (!post.exists || !ANNOUNCED.includes(type)) return 0;
   const author = String(post.get("authorUid") ?? "");
   if (!author) return 0;
   const audience = post.get("audience");
@@ -36,15 +42,16 @@ export async function fanOutMilestone(db: Firestore, postId: string): Promise<nu
   const missing = await absent(db, refs);
   if (missing.length === 0) return 0;
 
-  const notice = {
-    type: "milestone",
+  const notice: Record<string, unknown> = {
+    type,
     actorUid: author,
     actorHandle: String((post.get("author") as { username?: unknown } | undefined)?.username ?? ""),
     postId,
     taskName: String(post.get("taskName") ?? ""),
-    hours: Math.trunc(Number(post.get("milestoneHours") ?? 0)),
     at: FieldValue.serverTimestamp(),
   };
+  // A finished task has no hours to its name; its notice carries none.
+  if (type === "milestone") notice.hours = Math.trunc(Number(post.get("milestoneHours") ?? 0));
   let written = 0;
   const writer = db.bulkWriter();
   // Already there — written since we looked — is not a failure: the

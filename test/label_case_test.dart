@@ -114,7 +114,8 @@ void main() {
     final profile = File(
       'lib/features/profile/profile_screen.dart',
     ).readAsStringSync();
-    for (final unit in ["'day streak'", "'milestones'", "'hours'"]) {
+    // (Build 123: "finished" took the day streak's place.)
+    for (final unit in ["'finished'", "'milestones'", "'hours'"]) {
       expect(profile, contains(unit), reason: '$unit should be lowercase');
     }
   });

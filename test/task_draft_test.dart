@@ -329,7 +329,7 @@ void main() {
         .map((t) => t.data)
         .whereType<String>()
         // The tray's words, built (clipped shut) beside every pill.
-        .where((t) => t != 'Rename' && t != 'Archive' && t != 'Unarchive')
+        .where((t) => t != 'Rename' && t != 'Finish' && t != 'Archive' && t != 'Unarchive')
         .toList();
 
     testWidgets('the pills read as a person would expect', (tester) async {

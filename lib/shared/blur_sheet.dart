@@ -70,7 +70,12 @@ class BlurItem {
     this.quiet = false,
     this.detail,
     this.weight,
+    this.secondary = false,
   });
+
+  /// The supporting grey, between an ordinary choice's white and [quiet]:
+  /// a finished task among the active and the archived ones.
+  final bool secondary;
 
   final String label;
   final VoidCallback onTap;
@@ -499,7 +504,11 @@ class BlurAnswer extends StatelessWidget {
     final style = theme.textTheme.displayMedium?.copyWith(
       fontSize: kBlurItemSize * scale,
       fontWeight: item.weight ?? FontWeight.w600,
-      color: item.quiet ? tokens.textTertiary : tokens.textPrimary,
+      color: item.quiet
+          ? tokens.textTertiary
+          : item.secondary
+          ? tokens.textSecondary
+          : tokens.textPrimary,
     );
 
     // The LABEL is the target: its own bounds plus a tier of tap padding

@@ -11,7 +11,13 @@ import '../collage_layout.dart' show PhotoFraming;
 /// optional caption and a list of attached [photos], and an `audience` (the
 /// author's accepted friends at post time + self) that scopes who can read it —
 /// see the friends-only feed rules.
-enum PostType { milestone, session }
+///
+/// `finished` (build 123) is a task finished: a [FinishedPost], which IS a
+/// [MilestonePost] in every way but its words — a collage, a cover, a ring —
+/// so everything that draws or opens a milestone draws and opens it. A
+/// build before 123 reads the unknown type as a session log, and the post
+/// carries `sessionSeconds` so what that build says is at least true.
+enum PostType { milestone, session, finished }
 
 /// Denormalized author identity stored on each post so the feed renders without
 /// extra profile reads (which the rules keep private).
@@ -224,6 +230,29 @@ sealed class Post {
         : null;
 
     switch (map['type']) {
+      case 'finished':
+        final total = _int(map['totalSeconds']);
+        return FinishedPost(
+          id: id,
+          authorUid: authorUid,
+          author: author,
+          createdAt: createdAt,
+          caption: caption,
+          photos: photos,
+          likeCount: likeCount,
+          commentCount: commentCount,
+          pending: pending,
+          audience: audience,
+          taskName: (map['taskName'] as String?) ?? '',
+          totalSeconds: total,
+          days: _intOrNull(map['days']),
+          sessionCount: _intOrNull(map['sessionCount']),
+          photoCount: _intOrNull(map['photoCount']),
+          coverUrl: map['coverUrl'] as String?,
+          coverStoragePath: map['coverStoragePath'] as String?,
+          thumbUrl: map['thumbUrl'] as String?,
+          thumbStoragePath: map['thumbStoragePath'] as String?,
+        );
       case 'milestone':
         return MilestonePost(
           id: id,
@@ -248,6 +277,8 @@ sealed class Post {
             'session' => SegmentUnit.session,
             _ => null,
           },
+          days: _intOrNull(map['days']),
+          sessionCount: _intOrNull(map['sessionCount']),
         );
       default:
         return SessionPost(
@@ -294,9 +325,18 @@ class MilestonePost extends Post {
     this.coverStoragePath,
     this.thumbUrl,
     this.thumbStoragePath,
+    this.days,
+    this.sessionCount,
   });
 
   final String taskName;
+
+  /// How long the task had been going when this was posted — its first
+  /// day of work to this one, both counted — and how many sessions it had
+  /// taken. Written from build 123; null on every post before, which
+  /// shows no such line.
+  final int? days;
+  final int? sessionCount;
 
   /// The milestone band reached (20, 40, 60, …).
   final int milestoneHours;
@@ -336,6 +376,45 @@ class MilestonePost extends Post {
   PostType get type => PostType.milestone;
 }
 
+/// A task finished: its photos as one collage, a ring with the whole time.
+///
+/// A [MilestonePost] so that every place a milestone is drawn, opened,
+/// commented on or deleted takes it as it is — with no hours to its name
+/// ([milestoneHours] is 0), no story, and [totalSeconds] in the ring. Ask
+/// `is FinishedPost` before calling a [MilestonePost] "N hours".
+class FinishedPost extends MilestonePost {
+  const FinishedPost({
+    required super.id,
+    required super.authorUid,
+    required super.author,
+    required super.createdAt,
+    required super.caption,
+    super.photos,
+    super.likeCount,
+    super.commentCount,
+    super.pending,
+    super.audience,
+    required super.taskName,
+    required this.totalSeconds,
+    super.days,
+    super.sessionCount,
+    this.photoCount,
+    super.coverUrl,
+    super.coverStoragePath,
+    super.thumbUrl,
+    super.thumbStoragePath,
+  }) : super(milestoneHours: 0, totalHours: totalSeconds ~/ 3600);
+
+  /// Everything ever logged on the task when it was finished.
+  final int totalSeconds;
+
+  /// How many photos the task had, all told — the collage shows some.
+  final int? photoCount;
+
+  @override
+  PostType get type => PostType.finished;
+}
+
 /// Session log — deliberately tiny ("logged 2h 15m · Spanish").
 class SessionPost extends Post {
   const SessionPost({
@@ -372,6 +451,8 @@ class SessionPost extends Post {
 }
 
 int _int(dynamic v) => v is num ? v.toInt() : 0;
+
+int? _intOrNull(dynamic v) => v is num ? v.toInt() : null;
 
 /// Parse the stored `sessions` array, tolerating a missing or malformed
 /// field (→ empty) so old docs never throw.

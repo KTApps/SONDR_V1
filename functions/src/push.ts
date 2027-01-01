@@ -11,8 +11,8 @@ import { Timestamp, type DocumentSnapshot, type Firestore } from "firebase-admin
  * hears — the notice's path does.
  */
 
-/** The six kinds that push. A like is in-app only. */
-export const PUSHED = ["request", "accepted", "invite", "comment", "reply", "milestone"] as const;
+/** The seven kinds that push. A like is in-app only. */
+export const PUSHED = ["request", "accepted", "invite", "comment", "reply", "milestone", "finished"] as const;
 export type PushedType = (typeof PUSHED)[number];
 
 /**
@@ -57,7 +57,8 @@ export interface PushSender {
  *  - the name, from the sender's public profile, found by the notice's
  *    actorUid (the rules insist it is the writer's own uid);
  *  - a comment's or reply's text, from the comment;
- *  - a milestone's hours and task, from the post.
+ *  - a milestone's hours and task, from the post;
+ *  - a finished task's name, from the post.
  */
 export interface Facts {
   name: string;
@@ -88,6 +89,8 @@ export function bodyOf(type: PushedType, facts: Facts): string {
       return `${name} replied: ${text ?? ""}`;
     case "milestone":
       return `${name} reached ${facts.hours ?? 0} hours on ${facts.taskName ?? ""}`;
+    case "finished":
+      return `${name} finished ${facts.taskName ?? ""}`;
   }
 }
 
@@ -141,6 +144,7 @@ export function eventOf(type: PushedType, recipientUid: string, notice: Notice):
     case "reply":
       return notice.postId && notice.commentId ? `${notice.postId}_${notice.commentId}` : null;
     case "milestone":
+    case "finished":
       return notice.postId ?? null;
     case "request":
       return null;
@@ -337,13 +341,16 @@ export async function handleNotice(
     if (comment.get("authorUid") !== actor) return "skip:unverified";
     if (!reaches(post.get("audience"), recipientUid)) return "skip:unverified";
     facts.text = String(comment.get("text") ?? "");
-  } else if (type === "milestone") {
+  } else if (type === "milestone" || type === "finished") {
+    // The post must be the sender's own, of the very kind the notice
+    // says, and reach the recipient: a "finished" notice pointing at a
+    // milestone post (or the other way round) says nothing.
     if (!notice.postId) return "skip:gone";
     const post = await db.doc(`posts/${notice.postId}`).get();
     if (!post.exists) return "skip:gone";
-    if (post.get("authorUid") !== actor || post.get("type") !== "milestone") return "skip:unverified";
+    if (post.get("authorUid") !== actor || post.get("type") !== type) return "skip:unverified";
     if (!reaches(post.get("audience"), recipientUid)) return "skip:unverified";
-    facts.hours = Number(post.get("milestoneHours") ?? 0);
+    if (type === "milestone") facts.hours = Number(post.get("milestoneHours") ?? 0);
     facts.taskName = String(post.get("taskName") ?? "");
   }
 

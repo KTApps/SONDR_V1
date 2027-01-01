@@ -9,7 +9,7 @@ import '../models/post.dart';
 import 'deletable_post_card.dart';
 import 'session_card.dart';
 
-/// One person's last day, as one card: a single photo at the card's full
+/// One person's day, as one card: a single photo at the card's full
 /// width, or several in a row that swipes a page at a time with the next
 /// peeking in. Each page is a session card of its own — its photo,
 /// caption, Like and Comments and small ring — and a long-press on one

@@ -79,7 +79,35 @@ int? sessionOf(MilestonePage page, MilestonePost post) {
 /// The task line on a page: the task alone on the cover — and on a photo
 /// whose session is unknown — or "Spanish · 2h 40m" on a photo's page.
 String pageTaskLine(MilestonePage page, MilestonePost post) {
+  // A finished task's cover says so; its photo pages say the task.
+  if (post is FinishedPost && page.kind != MilestonePageKind.photo) {
+    return 'Finished ${post.taskName}';
+  }
   final session = pageSession(page, post);
   if (session == null) return post.taskName;
   return '${post.taskName} · ${DurationFormat.hm(Duration(seconds: session.seconds))}';
 }
+
+/// The line under the title on the cover: "12 days · 9 sessions · 14
+/// photos" for a finished task, "34 days · 21 sessions" for a milestone
+/// posted from build 123. Null on a photo page, and on every post that
+/// carries no such numbers — every milestone from before.
+String? pageStatsLine(MilestonePage page, MilestonePost post) {
+  if (page.kind == MilestonePageKind.photo) return null;
+  String count(int n, String one, String many) => '$n ${n == 1 ? one : many}';
+  final days = post.days;
+  final sessions = post.sessionCount;
+  final photos = post is FinishedPost ? post.photoCount : null;
+  final parts = [
+    if (days != null && days > 0) count(days, 'day', 'days'),
+    if (sessions != null && sessions > 0) count(sessions, 'session', 'sessions'),
+    if (photos != null && photos > 0) count(photos, 'photo', 'photos'),
+  ];
+  return parts.isEmpty ? null : parts.join(' · ');
+}
+
+/// What a post's ring says in place of "N hours", or null for a
+/// milestone: a finished task's whole time, "7h 43m".
+String? ringFigureOf(MilestonePost post) => post is FinishedPost
+    ? DurationFormat.hm(Duration(seconds: post.totalSeconds))
+    : null;

@@ -25,6 +25,16 @@ const Map<int, List<String>> kWhatsNewNotes = {
   119: [
     'Swipe left or right to move between Home, Posts and Profile.',
   ],
+  // Four lines, so anyone who has not seen them — from 107, or from any
+  // build since — sees all four first. Someone from 119 to 122 sees these
+  // alone; someone from before 119 has room for one more, which is 119's
+  // line, and 114's give way.
+  123: [
+    "Finish a task when you're done: swipe it in Tasks.",
+    'Your profile shows your work now.',
+    'Posts stay for a week.',
+    'Pause and resume from the Lock Screen without unlocking.',
+  ],
 };
 
 /// The most lines "What's new" shows, however many builds were skipped.

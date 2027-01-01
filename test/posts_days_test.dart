@@ -23,7 +23,7 @@ import 'package:sondr/shared/cached_photo.dart';
 
 import 'tiny_png.dart';
 
-/// The Posts tab as days: a friend's last 24 hours on one card, every
+/// The Posts tab as days: a friend's each day of the last week on a card, every
 /// milestone on its own, the line above each, and the two ways a long-press
 /// takes something down.
 void main() {
@@ -106,14 +106,23 @@ void main() {
       expect([for (final p in top.posts) p.id], ['t2', 't1']);
     });
 
-    test('each photo goes 24 hours after it was posted; a day with none left is gone', () {
+    test('each photo goes a week after it was posted; a day with none left is gone', () {
+      expect(kFeedWindow, const Duration(days: 7));
       final items = feedItems([
-        shot('c1', ago: const Duration(hours: 23, minutes: 59)),
-        shot('c2', ago: const Duration(hours: 24, minutes: 1)),
-        shot('t1', author: 'tom-uid', who: tom, ago: const Duration(hours: 30)),
+        shot('c1', ago: const Duration(days: 6, hours: 23, minutes: 59)),
+        shot('c2', ago: const Duration(days: 7, minutes: 1)),
+        shot('t1', author: 'tom-uid', who: tom, ago: const Duration(days: 9)),
       ], now: now);
       expect(items.length, 1);
       expect([for (final p in (items.single as DayItem).posts) p.id], ['c1']);
+    });
+
+    test('what was gone after 24 hours is there for the week', () {
+      final items = feedItems([
+        shot('c1', ago: const Duration(hours: 24, minutes: 1)),
+        shot('t1', author: 'tom-uid', who: tom, ago: const Duration(hours: 30)),
+      ], now: now);
+      expect([for (final i in items) i.key], ['day-cass-uid-20261125', 'day-tom-uid-20261125']);
     });
 
     test('a photo whose server time has not come back is now: first in its day, its day first', () {
@@ -133,7 +142,7 @@ void main() {
         milestone('m-new', ago: const Duration(hours: 1)),
         milestone('m-old', ago: const Duration(days: 300)),
       ], now: now);
-      expect([for (final i in items) i.key], ['milestone-m-new', 'day-cass-uid', 'milestone-m-old']);
+      expect([for (final i in items) i.key], ['milestone-m-new', 'day-cass-uid-20261126', 'milestone-m-old']);
     });
   });
 
@@ -157,15 +166,64 @@ void main() {
       expect(kMilestonePageSize, 20);
     });
 
-    test('the last day starts 24 hours ago, and is asked again', () {
+    test('the week starts 7 days ago, and is asked again', () {
       var clock = now;
       final c = ProviderContainer(overrides: [feedNowProvider.overrideWithValue(() => clock)]);
       addTearDown(c.dispose);
-      expect(c.read(feedCutoffProvider), now.subtract(const Duration(hours: 24)));
+      expect(c.read(feedCutoffProvider), now.subtract(const Duration(days: 7)));
       clock = now.add(const Duration(minutes: 5));
       c.read(feedCutoffProvider.notifier).refresh();
-      expect(c.read(feedCutoffProvider), clock.subtract(const Duration(hours: 24)));
+      expect(c.read(feedCutoffProvider), clock.subtract(const Duration(days: 7)));
       expect(kFeedRefresh, const Duration(minutes: 5));
+    });
+
+    test('the query is re-made on the hour, not at every refresh', () {
+      var clock = DateTime(2026, 11, 26, 12, 10);
+      final c = ProviderContainer(overrides: [feedNowProvider.overrideWithValue(() => clock)]);
+      addTearDown(c.dispose);
+      final asked = <DateTime>[];
+      c.listen(feedQueryCutoffProvider, (_, next) => asked.add(next), fireImmediately: true);
+      expect(asked, [DateTime(2026, 11, 19, 12)]);
+      for (final minute in [15, 20, 55]) {
+        clock = DateTime(2026, 11, 26, 12, minute);
+        c.read(feedCutoffProvider.notifier).refresh();
+        expect(c.read(feedQueryCutoffProvider), DateTime(2026, 11, 19, 12));
+      }
+      expect(asked, [DateTime(2026, 11, 19, 12)], reason: 'the same query: nothing read again');
+      clock = DateTime(2026, 11, 26, 13, 0, 1);
+      c.read(feedCutoffProvider.notifier).refresh();
+      expect(c.read(feedQueryCutoffProvider), DateTime(2026, 11, 19, 13));
+      expect(asked, [DateTime(2026, 11, 19, 12), DateTime(2026, 11, 19, 13)]);
+      // What the hour brings that the week has let go is not drawn.
+      final late = feedItems([shot('old', ago: const Duration(days: 7, minutes: 30))], now: now);
+      expect(late, isEmpty);
+    });
+
+    test('the week is read newest first, and no further than its bound', () async {
+      final db = FakeFirebaseFirestore();
+      for (var i = 0; i < 5; i++) {
+        await db.collection('posts').doc('p$i').set({
+          'type': 'session',
+          'authorUid': 'cass-uid',
+          'audience': ['me', 'cass-uid'],
+          'createdAt': now.subtract(Duration(days: i, hours: 1)),
+          'sessionSeconds': 60,
+        });
+      }
+      await db.collection('posts').doc('not-mine').set({
+        'type': 'session',
+        'authorUid': 'x',
+        'audience': ['x'],
+        'createdAt': now.subtract(const Duration(hours: 1)),
+      });
+      final repo = PostsRepository(db: db, uid: 'me');
+      final week = await repo.watchSince(now.subtract(const Duration(days: 3, hours: 12))).first;
+      expect([for (final p in week) p.id], ['p0', 'p1', 'p2', 'p3']);
+      final bounded = await repo.watchSince(now.subtract(const Duration(days: 7)), limit: 2).first;
+      expect([for (final p in bounded) p.id], ['p0', 'p1']);
+      expect(kFeedWeekLimit, 300);
+      // Leaving the feed deletes nothing.
+      expect((await db.collection('posts').get()).docs.length, 6);
     });
 
     testWidgets('scrolling to the end reads the next page of milestones, when there may be one', (tester) async {
@@ -206,11 +264,29 @@ void main() {
         shot('c1', ago: const Duration(minutes: 20), seconds: 3600),
         shot('c2', ago: const Duration(hours: 2), seconds: 5400),
       ], now: now).single as DayItem;
-      expect(dayLine(day, now: now), '2 photos · 2h 30m · 20m ago');
+      expect(dayLine(day, now: now), 'Today · 2 photos · 2h 30m · 20m ago');
       final one = feedItems([shot('c1', ago: const Duration(hours: 3), seconds: 600)], now: now).single as DayItem;
-      expect(dayLine(one, now: now), '1 photo · 10m · 3h ago');
+      expect(dayLine(one, now: now), 'Today · 1 photo · 10m · 3h ago');
       final fresh = feedItems([shot('c1', ago: const Duration(seconds: 5))], now: now).single as DayItem;
-      expect(dayLine(fresh, now: now), '1 photo · 30m · now');
+      expect(dayLine(fresh, now: now), 'Today · 1 photo · 30m · now');
+    });
+
+    test('a day gone by: the day, and no "ago" to say it twice', () {
+      final days = feedItems([
+        shot('y1', ago: const Duration(hours: 20), seconds: 3600),
+        shot('y2', ago: const Duration(hours: 22), seconds: 1800),
+        shot('m1', ago: const Duration(days: 3), seconds: 600),
+      ], now: now).cast<DayItem>();
+      expect([for (final d in days) dayLine(d, now: now)], [
+        'Yesterday · 2 photos · 1h 30m',
+        'Mon · 1 photo · 10m',
+      ]);
+    });
+
+    test('a post on its own, away from the feed, keeps the line it had', () {
+      final old = shot('c1', ago: const Duration(days: 28), seconds: 600);
+      expect(dayLine(DayItem([old]), now: now), '1 photo · 10m · 4w ago');
+      expect(DayItem([old]).key, 'day-cass-uid');
     });
 
     test('a milestone: the task and how long since — the ring says the hours', () {
@@ -406,7 +482,7 @@ void main() {
         expect(names, findsNWidgets(2));
         final firstCard = tester.getRect(find.byType(SessionCard));
         expect(tester.getRect(names.at(0)).left, 16 + 18);
-        expect(find.text('1 photo · 30m · 20m ago'), findsOneWidget);
+        expect(find.text('Today · 1 photo · 30m · 20m ago'), findsOneWidget);
         expect(find.text('Guitar · 2d ago'), findsOneWidget);
         expect(find.textContaining('@'), findsNothing);
         expect(find.textContaining('session'), findsNothing);

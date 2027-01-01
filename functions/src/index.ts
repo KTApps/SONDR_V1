@@ -6,7 +6,7 @@ import { defineString } from "firebase-functions/params";
 import { onDocumentCreated, onDocumentWritten } from "firebase-functions/v2/firestore";
 
 import { recordEnded } from "./friends";
-import { fanOutMilestone } from "./milestone";
+import { ANNOUNCED, fanOutMilestone } from "./milestone";
 import { handleNotice, recordOwner, type Notice, type PushSender } from "./push";
 import { adminsOf, handleReport, type Report } from "./report";
 
@@ -118,7 +118,8 @@ export const pushTokenOwner = onDocumentWritten(
 export const milestoneNotices = onDocumentCreated(
   { document: "posts/{postId}", region: REGION },
   async (event) => {
-    if (event.data?.get("type") !== "milestone") return;
+    // A milestone, or a task finished (build 123): see ANNOUNCED.
+    if (!ANNOUNCED.includes(event.data?.get("type"))) return;
     const written = await fanOutMilestone(getFirestore(), event.params.postId);
     logger.info("milestone notices", { written });
     await recordOutcome(`fanout_${event.params.postId}`, written);

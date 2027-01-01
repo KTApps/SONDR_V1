@@ -16,10 +16,12 @@ final class SessionControlTests: XCTestCase {
     super.setUp()
     defaults = UserDefaults(suiteName: suite)
     defaults.removeObject(forKey: SessionSnapshot.key)
+    defaults.removeObject(forKey: SessionBox.endedKey)
   }
 
   override func tearDown() {
     defaults.removeObject(forKey: SessionSnapshot.key)
+    defaults.removeObject(forKey: SessionBox.endedKey)
     super.tearDown()
   }
 
@@ -118,5 +120,87 @@ final class SessionControlTests: XCTestCase {
       3600,
       "two hours paused should not count as work"
     )
+  }
+
+  // MARK: - No unlock
+
+  /// The Lock Screen's Pause and Resume run on a locked phone. These are
+  /// the two things that would make the system ask for Face ID first.
+  func testPauseAndResumeNeedNoUnlock() {
+    XCTAssertEqual(PauseSessionIntent.authenticationPolicy, .alwaysAllowed)
+    XCTAssertEqual(ResumeSessionIntent.authenticationPolicy, .alwaysAllowed)
+    XCTAssertFalse(PauseSessionIntent.openAppWhenRun)
+    XCTAssertFalse(ResumeSessionIntent.openAppWhenRun)
+  }
+
+  // MARK: - With the app not running
+
+  /// Nothing here needs the app: several taps in a row, each reading
+  /// what the last one wrote, leave a session whose time is the time
+  /// actually worked — and every field the buttons do not know about,
+  /// `credited` included, exactly as it was.
+  func testPausedAndResumedTwiceWithNoAppEveryMinuteOnce() async {
+    var session = running()
+    session["credited"] = [1_760_000_600_000]
+    session["aFieldFromALaterBuild"] = "kept"
+    put(session)
+
+    // 09:00 start. Pause 10:00–10:30, pause 11:00–13:00, read at 14:00.
+    await SessionControl.apply(.pause, now: t0.addingTimeInterval(3600), defaults: defaults)
+    await SessionControl.apply(.resume, now: t0.addingTimeInterval(5400), defaults: defaults)
+    await SessionControl.apply(.pause, now: t0.addingTimeInterval(7200), defaults: defaults)
+    await SessionControl.apply(.resume, now: t0.addingTimeInterval(14400), defaults: defaults)
+
+    let after = stored()!
+    let read = SessionSnapshot.from(after)!
+    XCTAssertFalse(read.isPaused)
+    XCTAssertEqual(
+      read.elapsed(at: t0.addingTimeInterval(18000)), 18000 - 1800 - 7200,
+      accuracy: 0.001
+    )
+    XCTAssertEqual(ms(after["pausedMs"]), 9_000_000)
+    let spans = (after["pauses"] as? [[NSNumber]])?.map { $0.map(\.int64Value) }
+    XCTAssertEqual(
+      spans,
+      [
+        [1_760_003_600_000, 1_760_005_400_000],
+        [1_760_007_200_000, 1_760_014_400_000],
+      ],
+      "when each pause was, for Set end time and for the day it is credited to"
+    )
+    XCTAssertEqual((after["credited"] as? [NSNumber])?.map(\.int64Value), [1_760_000_600_000])
+    XCTAssertEqual(after["aFieldFromALaterBuild"] as? String, "kept")
+    XCTAssertEqual(ms(after["startedAt"]), 1_760_000_000_000, "still the one session")
+  }
+
+  // MARK: - Stop wins
+
+  /// Stop wrote the session's start down and cleared it; a tap that had
+  /// already read it must not put it back.
+  func testATapOnASessionStopTookAwayWritesNothing() async {
+    var session = running()
+    session["pausedAt"] = 1_760_001_800_000
+    put(session)
+    defaults.set("1760000000000", forKey: SessionBox.endedKey)
+    let before = defaults.string(forKey: SessionSnapshot.key)
+
+    await SessionControl.apply(.resume, now: t0.addingTimeInterval(3600), defaults: defaults)
+    XCTAssertEqual(
+      defaults.string(forKey: SessionSnapshot.key), before,
+      "a stopped session was started again from the Lock Screen"
+    )
+    await SessionControl.apply(.pause, now: t0.addingTimeInterval(3600), defaults: defaults)
+    XCTAssertEqual(defaults.string(forKey: SessionSnapshot.key), before)
+  }
+
+  /// The mark names one session. The next one has a new start and is an
+  /// ordinary session.
+  func testTheSessionAfterAStoppedOneIsNotRefused() async {
+    defaults.set("1759990000000", forKey: SessionBox.endedKey)
+    put(running())
+
+    await SessionControl.apply(.pause, now: t0.addingTimeInterval(3600), defaults: defaults)
+
+    XCTAssertEqual(ms(stored()?["pausedAt"]), 1_760_003_600_000)
   }
 }

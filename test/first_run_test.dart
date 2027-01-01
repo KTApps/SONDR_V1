@@ -128,7 +128,7 @@ void main() {
         'Your milestones and photos are one page now, with what friends said.',
       ]);
       expect(kWhatsNewMaxLines, 5);
-      expect(kWhatsNewNotes.keys, [114, 119]);
+      expect(kWhatsNewNotes.keys, [114, 119, 123]);
       // An internal tester who saw 112's screen, or is on 113, gets 114's.
       expect(whatsNewLines(lastSeen: 112, current: 114), kWhatsNewNotes[114]);
       expect(whatsNewLines(lastSeen: 113, current: 114), kWhatsNewNotes[114]);
@@ -670,6 +670,118 @@ void main() {
               // The table in the report.
               // ignore: avoid_print
               print('WN122 | $name | $ts | $who | ${shown.length} | ${copyEnd.toStringAsFixed(0)} | '
+                  '${word.top.toStringAsFixed(0)} | ${gap.toStringAsFixed(0)} | '
+                  '${onLine ? "Home's line" : '24 under copy'} | ${scrolls ? 'yes' : 'no'} | '
+                  '${(hint.top - reached.bottom).toStringAsFixed(0)}');
+            });
+          }
+        }
+      }
+    });
+
+    group('on 123', () {
+      test('who sees what: before 119 the four and 119\'s line, 119 to 122 the four, 123 nothing', () {
+        final four = kWhatsNewNotes[123]!;
+        expect(four, [
+          "Finish a task when you're done: swipe it in Tasks.",
+          'Your profile shows your work now.',
+          'Posts stay for a week.',
+          'Pause and resume from the Lock Screen without unlocking.',
+        ]);
+        // From 107, or a phone that never stored a build: the four lead,
+        // then the newest older line; 114's give way to the limit of five.
+        final from107 = whatsNewLines(lastSeen: null, current: 123);
+        expect(from107, [...four, kWhatsNewNotes[119]!.single]);
+        expect(from107, hasLength(kWhatsNewMaxLines));
+        expect(whatsNewLines(lastSeen: 107, current: 123), from107);
+        for (final l in kWhatsNewNotes[114]!) {
+          expect(from107, isNot(contains(l)), reason: 'an older line in place of a new one');
+        }
+        for (final b in [114, 115, 116, 117, 118]) {
+          expect(whatsNewLines(lastSeen: b, current: 123), from107, reason: 'from $b');
+        }
+        for (final b in [119, 120, 121, 122]) {
+          expect(whatsNewLines(lastSeen: b, current: 123), four, reason: 'from $b');
+          expect(
+            decideFirstRun(onboardingSeen: true, lastSeenBuild: b, currentBuild: 123, accountBeforeLaunch: true)
+                .view
+                ?.lines,
+            four,
+          );
+        }
+        expect(whatsNewLines(lastSeen: 123, current: 123), isEmpty);
+        expect(
+          decideFirstRun(onboardingSeen: true, lastSeenBuild: 123, currentBuild: 123, accountBeforeLaunch: true).view,
+          isNull,
+        );
+        // 122 itself is as it was: 123's lines are not shown early.
+        expect(whatsNewLines(lastSeen: 121, current: 122), isEmpty);
+      });
+
+      for (final (name, size, top, bottom) in [
+        ('SE (1st gen)', const Size(320, 568), 20.0, 0.0),
+        ('SE (2nd/3rd gen)', const Size(375, 667), 20.0, 0.0),
+        ('13 Pro', const Size(390, 844), 47.0, 34.0),
+      ]) {
+        for (final ts in [0.824, 1.0, 1.235]) {
+          for (final (who, lastSeen) in [('from 107', 107), ('from 114-118', 118), ('from 119-122', 122)]) {
+            testWidgets('$who on the $name at $ts: nothing touches', (tester) async {
+              tester.view.physicalSize = size * 2;
+              tester.view.devicePixelRatio = 2;
+              tester.view.padding = FakeViewPadding(top: top * 2, bottom: bottom * 2);
+              addTearDown(tester.view.reset);
+              final shown = whatsNewLines(lastSeen: lastSeen, current: 123);
+              await tester.pumpWidget(
+                ProviderScope(
+                  child: MaterialApp(
+                    theme: AppTheme.dark(),
+                    builder: (context, child) => MediaQuery(
+                      data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(ts)),
+                      child: child!,
+                    ),
+                    home: FirstRunScreen(view: FirstRunView.whatsNew(shown), onContinue: () {}),
+                  ),
+                ),
+              );
+              await tester.pumpAndSettle();
+              expect(tester.takeException(), isNull);
+              final scale = figmaScale(tester.element(find.byType(FirstRunScreen)));
+              final title = tester.getRect(find.byKey(kFirstRunTitleKey));
+              final lines = [for (final l in shown) tester.getRect(find.text(l))];
+              final copyEnd = lines.last.bottom;
+              final word = tester.getRect(find.text('Continue'));
+              final hint = tester.getRect(find.byKey(kFirstRunHintKey));
+              final names = tester.getRect(find.byKey(kFirstRunTabNamesKey));
+              final onLine = (word.top - (kHomeActionTop + 12) * scale).abs() <= 0.5;
+              final scrolls = find.byKey(kFirstRunScrollKey).evaluate().isNotEmpty;
+
+              // The copy: in order, apart, inside the screen.
+              expect(lines.first.top, greaterThan(title.bottom));
+              for (var i = 1; i < lines.length; i++) {
+                expect(lines[i].top, greaterThan(lines[i - 1].bottom));
+              }
+              for (final r in [title, ...lines]) {
+                expect(r.left, greaterThanOrEqualTo(0));
+                expect(r.right, lessThanOrEqualTo(size.width));
+              }
+              expect(scrolls, isFalse, reason: 'the page needs a scroll to reach Continue');
+              // Continue: 24 clear of the copy at least.
+              final gap = word.top - copyEnd;
+              expect(gap, greaterThanOrEqualTo(24 * scale - 0.5));
+              // The hint and the names: apart, and on the screen.
+              expect(names.top, greaterThanOrEqualTo(hint.bottom));
+              expect(names.bottom, lessThanOrEqualTo(size.height));
+              // Continue and the hint: without a scroll it is above the
+              // hint; with one, it is reached above the hint.
+              if (scrolls) {
+                await tester.drag(find.byKey(kFirstRunScrollKey), const Offset(0, -2000));
+                await tester.pumpAndSettle();
+              }
+              final reached = tester.getRect(find.text('Continue'));
+              expect(reached.bottom, lessThanOrEqualTo(hint.top), reason: 'Continue on the hint');
+              // The table in the report.
+              // ignore: avoid_print
+              print('W123 | $name | $ts | $who | ${shown.length} | ${copyEnd.toStringAsFixed(0)} | '
                   '${word.top.toStringAsFixed(0)} | ${gap.toStringAsFixed(0)} | '
                   '${onLine ? "Home's line" : '24 under copy'} | ${scrolls ? 'yes' : 'no'} | '
                   '${(hint.top - reached.bottom).toStringAsFixed(0)}');

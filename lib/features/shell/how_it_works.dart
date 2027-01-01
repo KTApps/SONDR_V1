@@ -45,11 +45,11 @@ const List<HowToLine> kHowHomeWorks = [
   HowToLine('Inner ring:', ' tap it for your habits.'),
   HowToLine('Lock your phone:', ' the timer keeps going.'),
   HowToLine('Stop', ' to take a photo. Every 20 hours is a milestone.'),
-  HowToLine('Swipe a task left', ' to rename or archive it.'),
+  HowToLine('Swipe a task left', ' to rename, finish or archive it.'),
 ];
 
 const List<HowToLine> kHowPostsWork = [
-  HowToLine("Your friends' posts", ', newest first.'),
+  HowToLine("Your friends' posts", ' from the last week, newest first.'),
   HowToLine('Tap the right side', ' of a milestone to see each photo, the left to go back.'),
   HowToLine('Tap a caption', ' to read all of it.'),
   HowToLine('Hold your own post', ' to delete it.'),
@@ -58,10 +58,10 @@ const List<HowToLine> kHowPostsWork = [
 
 const List<HowToLine> kHowProfileWorks = [
   HowToLine('Tap your photo', ' to change it.'),
-  HowToLine('Your total hours', ', streak and milestones.'),
-  HowToLine('Milestones:', ' tap one to see its photos.'),
-  HowToLine('In progress:', ' how close each task is to its next 20 hours.'),
-  HowToLine('Scroll down for More:', ' your settings and account.'),
+  HowToLine('Your total hours', ', milestones and finished tasks.'),
+  HowToLine('Your work:', ' every photo, milestone and finished task, month by month.'),
+  HowToLine('All tasks:', ' tap it to see one task on its own.'),
+  HowToLine('More', ' is at the top right: your settings and account.'),
 ];
 
 /// The title of the sheet with all three.

@@ -463,12 +463,18 @@ void main() async {
         container: c,
         child: MaterialApp(
           theme: AppTheme.dark(),
-          home: const YourWorkScreen(),
+          // The story as Profile holds it.
+          home: const Scaffold(
+            body: CustomScrollView(slivers: [WorkStory(gutter: kWorkGutter)]),
+          ),
         ),
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('20 hours on Golf'), findsOneWidget);
+    final tile = find.byKey(ValueKey('work-milestone-${golf.id}|20'));
+    expect(tile, findsOneWidget);
+    expect(find.descendant(of: tile, matching: find.text('Golf')), findsOneWidget);
+    expect(find.descendant(of: tile, matching: find.text('20 hours')), findsOneWidget);
   });
 }
 

@@ -198,6 +198,31 @@ class PublicProfilesRepository implements ProfilePublishTarget {
         .get(GetOptions(source: source));
     return [for (final d in snap.docs) d.id];
   }
+
+  /// When [friendUid] and I became friends, as MY half of the mirror has
+  /// it: `publicProfiles/{me}/friends/{friendUid}.since`. One document,
+  /// and mine to read. The cache first — the date never changes — and the
+  /// server only when this phone has never held it. Null when there is no
+  /// half (not friends) or no date on it.
+  Future<DateTime?> friendSince(String friendUid) async {
+    final ref = _col.doc(uid).collection('friends').doc(friendUid);
+    DateTime? of(DocumentSnapshot<Map<String, dynamic>> d) {
+      try {
+        return (d.data()?['since'] as dynamic)?.toDate() as DateTime?;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    try {
+      final cached = await ref.get(const GetOptions(source: Source.cache));
+      final at = of(cached);
+      if (at != null) return at;
+    } catch (_) {
+      // Not held here: ask.
+    }
+    return of(await ref.get());
+  }
 }
 
 /// Null on the local/offline backend or before a uid exists.
@@ -319,6 +344,32 @@ final friendUidsProvider =
       debugPrint('SONDR friend mirror read error: ${e.code}');
     }
     return const [];
+  }
+});
+
+/// When someone and I became friends, or null when that is not known — not
+/// friends, a half that was never written, the local backend, a refusal.
+/// Never an error: the line it feeds is simply left out.
+///
+/// Re-read when a friendship of mine changes, as the list above is.
+final friendSinceReaderProvider =
+    Provider<Future<DateTime?> Function(String friendUid)?>((ref) {
+  final repo = ref.watch(publicProfilesRepositoryProvider);
+  if (repo == null) return null;
+  return repo.friendSince;
+});
+
+final friendSinceProvider =
+    FutureProvider.autoDispose.family<DateTime?, String>((ref, friendUid) async {
+  final read = ref.watch(friendSinceReaderProvider);
+  if (read == null) return null;
+  ref.watch(friendshipsProvider);
+  ref.keepAlive();
+  try {
+    return await read(friendUid);
+  } catch (e) {
+    debugPrint('SONDR friend since read error: ${e.runtimeType}');
+    return null;
   }
 });
 

@@ -35,7 +35,8 @@ NotificationDestination destinationOf(NotificationType type) => switch (type) {
   NotificationType.like ||
   NotificationType.comment ||
   NotificationType.reply ||
-  NotificationType.milestone => NotificationDestination.post,
+  NotificationType.milestone ||
+  NotificationType.finished => NotificationDestination.post,
   NotificationType.request ||
   NotificationType.accepted ||
   NotificationType.invite => NotificationDestination.profile,
@@ -100,6 +101,7 @@ String rowText(NotificationRow row) {
     NotificationType.milestone =>
       'reached ${n.hours ?? 0} hours of ${n.taskName ?? 'a task'}',
     NotificationType.invite => 'joined from your invite',
+    NotificationType.finished => 'finished ${n.taskName ?? 'a task'}',
   };
 }
 

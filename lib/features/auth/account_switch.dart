@@ -11,6 +11,7 @@ import '../notifications/notifications_repository.dart';
 import '../photos/collages_repository.dart';
 import '../photos/photo_refresh.dart';
 import '../photos/photos_repository.dart';
+import '../photos/your_work.dart';
 import '../profile/milestone_strip.dart';
 import '../tasks/tasks_providers.dart';
 import '../timer/timer_controller.dart';
@@ -126,6 +127,11 @@ final accountSwitchingProvider = Provider<bool>((ref) {
     ref.watch(galleryPreviewProvider).isLoading,
     ref.watch(milestoneStripProvider).isLoading,
     ref.watch(collagesListProvider).isLoading,
+    // Profile is your work (build 123): the grid under the figures. It
+    // follows the account on its own, and keeps what it had while it
+    // reads again — so it is waited for, or the last account's tiles
+    // would be the first thing the new one's Profile drew.
+    ref.watch(workDataProvider).isLoading,
     ref.watch(friendshipsProvider).isLoading,
   ];
   if (loading.any((l) => l)) {

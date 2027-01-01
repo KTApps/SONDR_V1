@@ -81,6 +81,11 @@ The running timer appears on the Lock Screen and in the Dynamic Island.
   they change the session where it stands. Anything that transforms the
   session must preserve every other field, including ones it does not read.
   Stop is a link — `sondr://stop` — because the stop flow needs the app.
+- **Pause and Resume need no unlock; Stop does.** Both intents declare
+  `authenticationPolicy = .alwaysAllowed` and `openAppWhenRun = false`
+  (held by `SessionControlTests`), so a locked phone runs them in place.
+  Stop being a link is what makes it ask for the phone to be open. This
+  can only be seen on a real, locked phone — the simulator does not lock.
 - **The stored session is the truth, the in-memory clock is a cache.**
   `TimerController` re-reads before every read and every write — start,
   pause, stop, the "Still going?" confirmation, and every foreground.
@@ -97,7 +102,9 @@ The running timer appears on the Lock Screen and in the Dynamic Island.
 - **Stop wins.** `sondr.session.ended` in the App Group holds the start of
   the session Stop last took away. A Lock Screen Pause or Resume that read
   the session before the clear and wrote it back after is cleared again on
-  the next read, never restored.
+  the next read, never restored. The intents read the same mark
+  (`SessionBox.wasEnded`) and refuse to write a session it names, so the
+  write-back mostly never happens in the first place.
 - **Known edge:** the app and an intent can both write the session. Each
   writes a complete state in one atomic key update, so neither corrupts the
   other, but a simultaneous write is last-one-wins.
@@ -278,6 +285,46 @@ number only — no names, tasks or times, and the data could not give them.
 - **The setting is `users/{uid}/meta/settings.showInSession`; missing means
   on.** More shows "Session status · On / · Off" to accounts only. Off
   deletes at once; on, mid-session, writes at once.
+
+## Finishing a task
+
+Swipe a task in the Tasks list → **Finish**. The task is marked done, its
+photos are kept together as one "moment", and the same collage + share
+review as a milestone is offered ("Share" / "Not now").
+
+- **A task is finished by one optional field, `finishedAt`** (epoch ms) on
+  `users/{uid}/tasks/{id}`. Missing means not finished, which is every task
+  written before build 123. "Pick up again" deletes the field. Nothing else
+  on the task is touched — not a second, not the archive flag.
+- **Three lists, each task in exactly one**: `activeTasksProvider` (not
+  archived, not finished), `finishedShelfProvider` (finished, not
+  archived), `archivedTasksProvider` (archived, finished or not). A
+  finished task is never `selectedTaskProvider`, so it cannot be started.
+- **The numbers come from what the task already holds**
+  ([finished.dart](lib/features/tasks/finished.dart)): total from
+  `secondsByDay`; days from the first day with time to the finish day,
+  both counted; sessions from the session log, plus one per worked day
+  from before the log began (the log is forward-only, so an older task has
+  days but no sessions).
+- **The moment is a collage record at `{taskId}_0`** — `milestoneHours: 0`
+  and `kind: 'finished'` — so every call keyed by (task, hours) works on it
+  unchanged. Read `Collage.isFinished` before treating a record as a
+  milestone; `collagesListProvider` already leaves them out. Picking up
+  again deletes the record unless it was shared; finishing again rewrites
+  it and does not offer a second post.
+- **The post is `type: 'finished'`**, a `FinishedPost` — which IS a
+  `MilestonePost` (hours 0) so the card, cover and share job are the
+  milestone's. Check `is FinishedPost` before saying "N hours". It also
+  carries `sessionSeconds` (= the total) because builds before 123 read any
+  type they do not know as a session log: they show the task and its time.
+- **The post's field is `sessionCount`, not `sessions`.** `sessions` on a
+  milestone post is the story's segments and always has been.
+- **Friends hear from the server only.** `milestoneNotices` writes one
+  `type: 'finished'` notice per current friend when the post lands, and
+  `pushOnNotice` says "<name> finished <task>" from the post and the
+  public profile, never from the notice. The rules have no branch for a
+  client-written `finished` notice, on purpose. Builds before 123 ignore
+  the notice in-app; the push still arrives and its tap opens the app only.
 
 ## Build churn — do not commit
 
